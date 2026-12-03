@@ -320,8 +320,9 @@ func run(t *testing.T, name string, args ...string) (string, int) {
 	return string(out), 0
 }
 
-// openssl cross-checks the handshake with the openssl command line, as
-// PLAN.md describes. It needs OpenSSL 3.5 or later and skips otherwise.
+// openssl cross-checks the handshake with the openssl command line:
+// `openssl s_client -groups X25519MLKEM768`. It needs OpenSSL 3.5 or later
+// and skips otherwise.
 func openssl(t *testing.T, addr string, wantPQ bool) {
 	t.Helper()
 	path, err := exec.LookPath("openssl")
