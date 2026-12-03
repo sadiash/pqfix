@@ -7,7 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sadiash/pqfix/internal/target"
 )
+
+func TestMain(m *testing.M) {
+	detect = func() (target.Source, target.Source) { return target.Source{}, target.Source{} }
+	os.Exit(m.Run())
+}
 
 func TestRun(t *testing.T) {
 	empty := t.TempDir()
@@ -29,6 +36,7 @@ func TestRun(t *testing.T) {
 		{"clean dir", []string{empty}, 0, "No settings", ""},
 		{"flag after path", []string{empty, "--json"}, 0, `"findings": []`, ""},
 		{"sarif", []string{"--sarif", empty}, 0, `"version": "2.1.0"`, ""},
+		{"bad openssl", []string{"--openssl", "latest", empty}, 2, "", "--openssl"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,7 +86,7 @@ func runIn(t *testing.T, args ...string) (int, string, string) {
 
 func TestWriteCleanTree(t *testing.T) {
 	dir := gitRepo(t)
-	code, out, errOut := runIn(t, "--write", dir)
+	code, out, errOut := runIn(t, "--write", "--openssl", "3.5", dir)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
 	}
@@ -137,6 +145,32 @@ func TestScanExitCodes(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(brokenNginx), 0o644)
 	code, out, _ := runIn(t, dir)
 	if code != 1 || !strings.Contains(out, "nginx.conf:2") {
+		t.Errorf("exit %d, out %q", code, out)
+	}
+}
+
+// Without a known OpenSSL 3.5, pqfix must not name the group: OpenSSL 3.0
+// rejects it and nginx would not start. It writes auto instead.
+func TestWriteSafeWhenOpenSSLUnknown(t *testing.T) {
+	dir := gitRepo(t)
+	code, out, errOut := runIn(t, "--write", dir)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	if !strings.Contains(out, "+    ssl_ecdh_curve auto;") {
+		t.Errorf("diff = %q", out)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "nginx.conf"))
+	if strings.Contains(string(got), "X25519MLKEM768") {
+		t.Errorf("file names the group without a known OpenSSL 3.5: %q", got)
+	}
+}
+
+func TestOpenSSLOld(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(brokenNginx), 0o644)
+	code, out, _ := runIn(t, "--openssl", "3.0.15", dir)
+	if code != 1 || !strings.Contains(out, "+ ssl_ecdh_curve auto;") || !strings.Contains(out, "OpenSSL 3.0.15") {
 		t.Errorf("exit %d, out %q", code, out)
 	}
 }

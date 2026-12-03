@@ -14,6 +14,7 @@ import (
 	"github.com/sadiash/pqfix/internal/repo"
 	"github.com/sadiash/pqfix/internal/report"
 	"github.com/sadiash/pqfix/internal/scan"
+	"github.com/sadiash/pqfix/internal/target"
 	"github.com/sadiash/pqfix/internal/verify"
 )
 
@@ -30,13 +31,23 @@ Usage:
 Flags:
   --write     apply every fixable finding and print a unified diff
   --force     with --write, run even if the git tree has changes
+  --openssl V the OpenSSL version your nginx or HAProxy servers use, such as 3.5
   --json      print findings as JSON
   --sarif     print findings as SARIF for GitHub code scanning
   --version   print the version
 
+OpenSSL before 3.5 rejects the name X25519MLKEM768, and nginx and HAProxy
+then refuse to start. pqfix names the group only if it knows the OpenSSL is
+3.5 or later, from --openssl or from the nginx and haproxy commands on this
+machine. Otherwise it lets OpenSSL choose its own default groups, which
+include X25519MLKEM768 from OpenSSL 3.5.
+
 Exit codes: 0 no findings, 1 findings, 2 error.
 Run "pqfix verify --help" for verify flags.
 `
+
+// detect finds the OpenSSL that local nginx and haproxy use. Tests replace it.
+var detect = target.Detect
 
 // Exit codes.
 const (
@@ -52,6 +63,7 @@ func main() {
 type options struct {
 	write, force, json, sarif, version bool
 	path                               string
+	openssl                            string
 }
 
 // run parses args and returns the exit code.
@@ -79,6 +91,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "pqfix:", err)
 		return exitError
 	}
+	nginxSSL, haproxySSL := opensslSources(opts.openssl)
+	findings = target.Resolve(findings, nginxSSL, haproxySSL)
 
 	if opts.write {
 		return write(r, findings, opts.force, stdout, stderr)
@@ -113,6 +127,7 @@ func parse(args []string, stderr io.Writer) (opts options, code int, ok bool) {
 	fs.BoolVar(&opts.json, "json", false, "")
 	fs.BoolVar(&opts.sarif, "sarif", false, "")
 	fs.BoolVar(&opts.version, "version", false, "")
+	fs.StringVar(&opts.openssl, "openssl", "", "")
 
 	var paths []string
 	for {
@@ -143,6 +158,12 @@ func parse(args []string, stderr io.Writer) (opts options, code int, ok bool) {
 	case opts.force && !opts.write:
 		fmt.Fprintln(stderr, "pqfix: --force only applies with --write")
 		return opts, exitError, false
+	}
+	if opts.openssl != "" {
+		if _, err := target.Parse(opts.openssl); err != nil {
+			fmt.Fprintln(stderr, "pqfix: --openssl:", err)
+			return opts, exitError, false
+		}
 	}
 	opts.path = "."
 	if len(paths) == 1 {
@@ -231,4 +252,15 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// opensslSources returns the OpenSSL versions for nginx and HAProxy: the
+// --openssl value for both when given, or what the local binaries report.
+func opensslSources(flag string) (nginx, haproxy target.Source) {
+	if flag != "" {
+		v, _ := target.Parse(flag) // parse already checked it
+		s := target.Source{Version: v, From: "--openssl"}
+		return s, s
+	}
+	return detect()
 }
