@@ -17,3 +17,31 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test ./...
+
+  # Runs this repo's own GitHub Action against the samples.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: broken
+        uses: ./
+        with:
+          path: testdata/nginx/broken
+          sarif-file: broken.sarif
+          upload-sarif: "false"
+      - id: fixed
+        uses: ./
+        with:
+          path: testdata/nginx/fixed
+          sarif-file: fixed.sarif
+          upload-sarif: "false"
+          fail-on-findings: "true"
+      - name: Check outputs
+        env:
+          BROKEN: ${{ steps.broken.outputs.findings }}
+          FIXED: ${{ steps.fixed.outputs.findings }}
+        run: |
+          echo "broken=$BROKEN fixed=$FIXED"
+          test "$BROKEN" = 1
+          test "$FIXED" = 0
+          jq -e '.runs[0].results[0].ruleId == "nginx/ssl-ecdh-curve"' broken.sarif

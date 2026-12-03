@@ -1,0 +1,70 @@
+name: pqfix
+description: Find TLS settings that turn off post-quantum key exchange and report them to GitHub code scanning.
+author: sadiash
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  path:
+    description: Folder to scan, relative to the repository root.
+    default: "."
+  sarif-file:
+    description: Where to write the SARIF report.
+    default: pqfix.sarif
+  upload-sarif:
+    description: Upload the report to GitHub code scanning. Needs `security-events write` permission.
+    default: "true"
+  fail-on-findings:
+    description: Fail the job when pqfix finds anything.
+    default: "false"
+
+outputs:
+  findings:
+    description: Number of findings.
+    value: ${{ steps.scan.outputs.findings }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache-dependency-path: ${{ github.action_path }}/go.sum
+
+    - name: Build pqfix
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -trimpath -o "$RUNNER_TEMP/pqfix" ./cmd/pqfix
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+      run: |
+        set +e
+        "$RUNNER_TEMP/pqfix" --sarif "$SCAN_PATH" > "$SARIF_FILE"
+        code=$?
+        set -e
+        if [ "$code" -ge 2 ]; then
+          echo "pqfix failed with exit code $code" >&2
+          exit "$code"
+        fi
+        "$RUNNER_TEMP/pqfix" "$SCAN_PATH" || true
+        echo "findings=$(jq '.runs[0].results | length' "$SARIF_FILE")" >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: pqfix
+
+    - name: Fail on findings
+      if: inputs.fail-on-findings == 'true' && steps.scan.outputs.findings != '0'
+      shell: bash
+      run: |
+        echo "pqfix found ${{ steps.scan.outputs.findings }} settings that turn off post-quantum key exchange." >&2
+        exit 1

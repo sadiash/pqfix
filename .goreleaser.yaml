@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Release config. A pushed tag v* runs .github/workflows/release.yml, which
+# runs GoReleaser with this file. Dry run: goreleaser release --snapshot --clean
+version: 2
+
+project_name: pqfix
+
+builds:
+  - id: pqfix
+    main: ./cmd/pqfix
+    binary: pqfix
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    # Names match `uname -s` and `uname -m`, so install scripts can build them.
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else }}{{ .Arch }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+# Homebrew: needs a repo sadiash/homebrew-tap and a secret
+# HOMEBREW_TAP_GITHUB_TOKEN that can push to it. Neither exists yet.
+homebrew_casks:
+  - name: pqfix
+    repository:
+      owner: sadiash
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: https://github.com/sadiash/pqfix
+    description: Find and fix TLS settings that turn off post-quantum key exchange
+    license: Apache-2.0
+    # The binaries are not signed, so remove the quarantine flag macOS adds.
+    hooks:
+      post:
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/pqfix"]

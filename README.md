@@ -1,0 +1,116 @@
+# pqfix
+
+Your config is turning off post-quantum. pqfix turns it back on.
+
+```
+go install github.com/sadiash/pqfix/cmd/pqfix@latest
+```
+
+OpenSSL 3.5 and later, Go 1.24 and later, and Caddy 2.10 and later offer the post-quantum group X25519MLKEM768 by default. An old curve list in a config file overrides that default, and so does an old AWS load balancer policy. pqfix finds those lines, rewrites them, and checks the result with a real TLS handshake.
+
+## What does it look like?
+
+```
+$ pqfix
+deploy/nginx.conf:9  nginx/ssl-ecdh-curve  fixable
+  ssl_ecdh_curve sets X25519:prime256v1:secp384r1, which leaves out X25519MLKEM768.
+  - ssl_ecdh_curve      X25519:prime256v1:secp384r1;
+  + ssl_ecdh_curve      X25519MLKEM768:X25519:prime256v1:secp384r1;
+  Needs OpenSSL 3.5 or later.
+
+1 finding: 1 fixable. Run pqfix --write to apply the fixable ones.
+
+$ pqfix --write
+--- a/deploy/nginx.conf
++++ b/deploy/nginx.conf
+@@ -6,7 +6,7 @@
+     ssl_certificate_key /etc/ssl/example.com.key;
+     ssl_protocols       TLSv1.2 TLSv1.3;
+     # Pinned curve list: this overrides OpenSSL's default groups.
+-    ssl_ecdh_curve      X25519:prime256v1:secp384r1;
++    ssl_ecdh_curve      X25519MLKEM768:X25519:prime256v1:secp384r1;
+ 
+     location / {
+         proxy_pass http://app:8080;
+pqfix: fixed 1 line in 1 file.
+pqfix: some fixes need OpenSSL 3.5 or later.
+
+$ pqfix verify example.com
+pass         example.com:443  X25519MLKEM768
+1 passed, 0 failed, 0 unreachable.
+```
+
+## What does it find?
+
+| File | Setting | Fix |
+| --- | --- | --- |
+| Terraform | `ssl_policy` on an `aws_lb_listener` or `aws_alb_listener` that is not a post-quantum policy | `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, or the FIPS version for FIPS listeners |
+| nginx | `ssl_ecdh_curve` without `X25519MLKEM768` | Puts `X25519MLKEM768` first |
+| HAProxy | `curves` on `bind` or `server` lines, or `ssl-default-bind-curves` and `ssl-default-server-curves`, without `X25519MLKEM768` | Puts `X25519MLKEM768` first |
+| Caddy | `curves` in a `tls` block without `x25519mlkem768` | Puts `x25519mlkem768` first |
+| Go | `CurvePreferences` without `tls.X25519MLKEM768` | Puts `tls.X25519MLKEM768` first |
+| Go | `go.mod` below Go 1.24 in a module that uses TLS | Reports it; you upgrade Go |
+
+Each fix changes one line and keeps the rest of the line as it was.
+
+pqfix never guesses. A value from a variable, a template or an environment variable is reported as `unresolved` and left alone.
+
+## How do I use it?
+
+```
+pqfix [path]                  scan and print proposed fixes
+pqfix --write [path]          apply the fixes and print a unified diff
+pqfix --json [path]           print findings as JSON
+pqfix --sarif [path]          print findings as SARIF for GitHub code scanning
+pqfix verify host[:port] ...  check that servers pick X25519MLKEM768
+```
+
+`--write` refuses to run on a git tree with uncommitted changes, or outside git, unless you add `--force`. That way `git diff` shows every change and `git checkout` undoes it.
+
+Exit codes for a scan: 0 for no findings, 1 for findings, 2 for an error. `verify` exits 1 if any host fails.
+
+## How does verify work?
+
+`pqfix verify` opens a TLS 1.3 connection that offers only X25519MLKEM768. A server without post-quantum support fails the handshake. A server with it completes the handshake, and pqfix prints the group.
+
+```
+pqfix verify --file hosts.txt     # one host per line, # starts a comment
+pqfix verify --insecure localhost:8443   # skip certificate checks for test servers
+```
+
+Two AWS policies use ML-KEM-1024 alone, not X25519MLKEM768: the CNSA 2.0 FIPS policies. pqfix treats them as post-quantum, but `verify` fails against them, because it offers only X25519MLKEM768.
+
+## Can it run in GitHub Actions?
+
+```yaml
+permissions:
+  security-events: write
+steps:
+  - uses: actions/checkout@v7
+  - uses: sadiash/pqfix@v1
+    with:
+      fail-on-findings: "true"
+```
+
+The action builds pqfix, scans the repository and uploads the findings to code scanning.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `path` | `.` | Folder to scan |
+| `sarif-file` | `pqfix.sarif` | Where to write the SARIF report |
+| `upload-sarif` | `true` | Upload the report to code scanning |
+| `fail-on-findings` | `false` | Fail the job when pqfix finds anything |
+
+## What does it not cover?
+
+GCP and Azure Terraform, Kubernetes ingress annotations, Apache, Envoy, Traefik, Java, Caddy JSON configs, nginx `ssl_conf_command Groups`, Caddy `tls_curves` on reverse proxies, and HAProxy crt-list files.
+
+## What else exists?
+
+- [hybridize](https://github.com/arferreira/hybridize) plans to rewrite code to hybrid post-quantum.
+- [mosca](https://github.com/sultanbajamil/mosca) writes a patch file for post-quantum fixes.
+- [Prowler](https://github.com/prowler-cloud/prowler) checks live AWS accounts, including load balancer TLS policies.
+
+## Licence
+
+Apache-2.0
