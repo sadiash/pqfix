@@ -8,6 +8,8 @@ go install github.com/sadiash/pqfix/cmd/pqfix@latest
 
 OpenSSL 3.5 and later, Go 1.24 and later, and Caddy 2.10 and later offer the post-quantum group X25519MLKEM768 by default. An old curve list in a config file overrides that default, and so does an old AWS load balancer policy. pqfix finds those lines, rewrites them, and checks the result with a real TLS handshake.
 
+**Warning:** nginx and HAProxy refuse to start if a curve list names X25519MLKEM768 and OpenSSL is older than 3.5. pqfix writes that name only when you pass `--openssl 3.5`. See [Will the fix break an older server?](#will-the-fix-break-an-older-server)
+
 ## What does it look like?
 
 ```
