@@ -55,6 +55,9 @@ homebrew_casks:
       git:
         url: git@github.com:sadiash/homebrew-tap.git
         private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
+    commit_author:
+      name: Sadia
+      email: sadiash@users.noreply.github.com
     homepage: https://github.com/sadiash/pqfix
     description: Find and fix TLS settings that turn off post-quantum key exchange
     license: Apache-2.0
