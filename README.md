@@ -3,8 +3,10 @@
 Your config is turning off post-quantum. pqfix turns it back on.
 
 ```
-go install github.com/sadiash/pqfix/cmd/pqfix@latest
+brew install sadiash/tap/pqfix
 ```
+
+Or with Go 1.25 or later: `go install github.com/sadiash/pqfix/cmd/pqfix@latest`. Binaries for macOS, Linux and Windows are on the [releases page](https://github.com/sadiash/pqfix/releases).
 
 OpenSSL 3.5 and later, Go 1.24 and later, and Caddy 2.10 and later offer the post-quantum group X25519MLKEM768 by default. An old curve list in a config file overrides that default, and so does an old AWS load balancer policy. pqfix finds those lines, rewrites them, and checks the result with a real TLS handshake.
 
