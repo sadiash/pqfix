@@ -115,7 +115,7 @@ func (s *scanner) visit(rel, confDir string) error {
 	s.seen[rel] = true
 	data, err := s.r.Read(rel)
 	if err != nil {
-		return fmt.Errorf("nginx: %w", err)
+		return nil // unreadable: skip it, like the other rules
 	}
 	var includes []string
 	for i, raw := range strings.Split(string(data), "\n") {

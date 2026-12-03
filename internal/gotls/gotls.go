@@ -52,6 +52,9 @@ func Scan(r *repo.Repo) ([]finding.Finding, error) {
 		case path.Base(rel) == "go.mod":
 			mods = append(mods, rel)
 		case strings.HasSuffix(rel, ".go"):
+			if skipGoFile(rel) {
+				continue
+			}
 			src, err := r.Read(rel)
 			if err != nil {
 				continue
@@ -458,4 +461,14 @@ func scanGoMod(rel string, src []byte, usesTLS bool) []finding.Finding {
 		}
 	}
 	return out
+}
+
+// skipGoFile reports whether a .go file is test code: a _test.go file or a
+// file under a testdata directory, which the go tool never builds. Tests
+// often limit curves on purpose, so findings there are noise.
+func skipGoFile(rel string) bool {
+	if strings.HasSuffix(rel, "_test.go") {
+		return true
+	}
+	return strings.HasPrefix(rel, "testdata/") || strings.Contains(rel, "/testdata/")
 }

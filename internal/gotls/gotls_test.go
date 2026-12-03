@@ -380,3 +380,24 @@ func TestBelow124(t *testing.T) {
 		t.Error("below124(banana) parsed")
 	}
 }
+
+func TestSkipsTestCode(t *testing.T) {
+	src := "package x\n\nimport \"crypto/tls\"\n\nvar c = &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}\n"
+	root := t.TempDir()
+	for _, rel := range []string{"server.go", "server_test.go", "testdata/a.go", "pkg/testdata/b.go"} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(src), 0o644)
+	}
+	r, err := repo.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := Scan(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 || fs[0].File != "server.go" {
+		t.Errorf("findings = %+v, want one in server.go", fs)
+	}
+}

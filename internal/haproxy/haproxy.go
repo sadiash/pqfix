@@ -50,7 +50,7 @@ func Scan(r *repo.Repo) ([]finding.Finding, error) {
 		}
 		data, err := r.Read(rel)
 		if err != nil {
-			return nil, err
+			continue // unreadable: skip it
 		}
 		if bytes.IndexByte(data, 0) >= 0 {
 			continue // binary file
