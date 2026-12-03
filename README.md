@@ -11,7 +11,7 @@ OpenSSL 3.5 and later, Go 1.24 and later, and Caddy 2.10 and later offer the pos
 ## What does it look like?
 
 ```
-$ pqfix
+$ pqfix --openssl 3.5
 deploy/nginx.conf:9  nginx/ssl-ecdh-curve  fixable
   ssl_ecdh_curve sets X25519:prime256v1:secp384r1, which leaves out X25519MLKEM768.
   - ssl_ecdh_curve      X25519:prime256v1:secp384r1;
@@ -20,7 +20,7 @@ deploy/nginx.conf:9  nginx/ssl-ecdh-curve  fixable
 
 1 finding: 1 fixable. Run pqfix --write to apply the fixable ones.
 
-$ pqfix --write
+$ pqfix --write --openssl 3.5
 --- a/deploy/nginx.conf
 +++ b/deploy/nginx.conf
 @@ -6,7 +6,7 @@
@@ -45,9 +45,9 @@ pass         example.com:443  X25519MLKEM768
 | File | Setting | Fix |
 | --- | --- | --- |
 | Terraform | `ssl_policy` on an `aws_lb_listener` or `aws_alb_listener`, a policy default inside an expression, or an `ssl_policy` variable default, that is not a post-quantum policy | The policy's post-quantum twin, with the same protocols and ciphers. A policy without a twin gets `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, or its FIPS version, and a warning naming what old clients lose |
-| nginx | `ssl_ecdh_curve` without `X25519MLKEM768` | Puts `X25519MLKEM768` first |
+| nginx | `ssl_ecdh_curve` without `X25519MLKEM768` | Puts `X25519MLKEM768` first on OpenSSL 3.5 or later; otherwise sets `auto` (see below) |
 | nginx | `ssl_protocols` without `TLSv1.3` | Adds `TLSv1.3` |
-| HAProxy | `curves` on `bind` or `server` lines, or `ssl-default-bind-curves` and `ssl-default-server-curves`, without `X25519MLKEM768` | Puts `X25519MLKEM768` first |
+| HAProxy | `curves` on `bind` or `server` lines, or `ssl-default-bind-curves` and `ssl-default-server-curves`, without `X25519MLKEM768` | Puts `X25519MLKEM768` first on OpenSSL 3.5 or later; otherwise removes the curve list (see below) |
 | HAProxy | `ssl-max-ver`, `no-tlsv13` or `force-tlsv12` options that rule out TLS 1.3 | Allows TLS 1.3 |
 | Caddy | `curves` in a `tls` block without `x25519mlkem768` | Puts `x25519mlkem768` first |
 | Caddy | `protocols` with a maximum below `tls1.3` | Sets the maximum to `tls1.3` |
@@ -61,6 +61,19 @@ Each fix changes one line and keeps the rest of the line as it was.
 
 pqfix never guesses. A value from a variable, a template or an environment variable is reported as `unresolved` and left alone.
 
+## Will the fix break an older server?
+
+**Not unless you tell pqfix your OpenSSL is 3.5 or later.** OpenSSL before 3.5 does not know the name X25519MLKEM768. If an nginx or HAProxy curve list names it, OpenSSL rejects the list, and the server refuses to start. Ubuntu 22.04 and 24.04 and Debian 12 ship OpenSSL 3.0.
+
+So pqfix names X25519MLKEM768 only when it knows the OpenSSL version is 3.5 or later. It learns the version from `--openssl 3.5`, or from `nginx -V` and `haproxy -vv` on the machine where it runs. Otherwise it writes the safe fix:
+
+- nginx: `ssl_ecdh_curve auto;`
+- HAProxy: removes the `curves` option, or comments out the `ssl-default-*-curves` line.
+
+The safe fix lets OpenSSL choose its own default groups. Those include X25519MLKEM768 from OpenSSL 3.5, so post-quantum turns on when the server's OpenSSL is upgraded. On older OpenSSL the server keeps working with classical groups.
+
+Caddy before 2.10 also rejects the name `x25519mlkem768`. pqfix does not check the Caddy version.
+
 ## How do I use it?
 
 ```
@@ -68,6 +81,7 @@ pqfix [path]                  scan and print proposed fixes
 pqfix --write [path]          apply the fixes and print a unified diff
 pqfix --json [path]           print findings as JSON
 pqfix --sarif [path]          print findings as SARIF for GitHub code scanning
+pqfix --openssl 3.5 [path]    name X25519MLKEM768 in nginx and HAProxy fixes
 pqfix verify host[:port] ...  check that servers pick X25519MLKEM768
 ```
 
@@ -106,6 +120,7 @@ The action builds pqfix, scans the repository and uploads the findings to code s
 | `sarif-file` | `pqfix.sarif` | Where to write the SARIF report |
 | `upload-sarif` | `true` | Upload the report to code scanning |
 | `fail-on-findings` | `false` | Fail the job when pqfix finds anything |
+| `openssl` | empty | The OpenSSL version your servers use, such as `3.5`. Empty means unknown, so findings propose the safe fix |
 
 ## What does it not cover?
 

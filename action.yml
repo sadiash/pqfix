@@ -18,6 +18,9 @@ inputs:
   fail-on-findings:
     description: Fail the job when pqfix finds anything.
     default: "false"
+  openssl:
+    description: The OpenSSL version your nginx or HAProxy servers use, such as 3.5. Empty means unknown.
+    default: ""
 
 outputs:
   findings:
@@ -43,16 +46,19 @@ runs:
       env:
         SCAN_PATH: ${{ inputs.path }}
         SARIF_FILE: ${{ inputs.sarif-file }}
+        OPENSSL: ${{ inputs.openssl }}
       run: |
+        args=()
+        if [ -n "$OPENSSL" ]; then args+=(--openssl "$OPENSSL"); fi
         set +e
-        "$RUNNER_TEMP/pqfix" --sarif "$SCAN_PATH" > "$SARIF_FILE"
+        "$RUNNER_TEMP/pqfix" --sarif "${args[@]}" "$SCAN_PATH" > "$SARIF_FILE"
         code=$?
         set -e
         if [ "$code" -ge 2 ]; then
           echo "pqfix failed with exit code $code" >&2
           exit "$code"
         fi
-        "$RUNNER_TEMP/pqfix" "$SCAN_PATH" || true
+        "$RUNNER_TEMP/pqfix" "${args[@]}" "$SCAN_PATH" || true
         echo "findings=$(jq '.runs[0].results | length' "$SARIF_FILE")" >> "$GITHUB_OUTPUT"
 
     - name: Upload SARIF
