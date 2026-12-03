@@ -82,6 +82,27 @@ http {
 `,
 	},
 	{
+		// The h5bp "balanced" pattern: TLS 1.2 only. Post-quantum needs
+		// TLS 1.3, so pqfix must fix both lines before verify passes.
+		name:     "nginx-tls12",
+		image:    "nginx:alpine",
+		confName: "nginx.conf",
+		confPath: "/etc/nginx/nginx.conf",
+		port:     "443",
+		broken: `events {}
+http {
+    server {
+        listen 443 ssl;
+        ssl_certificate     /certs/cert.pem;
+        ssl_certificate_key /certs/key.pem;
+        ssl_protocols TLSv1.2;
+        ssl_ecdh_curve X25519:prime256v1:secp521r1:secp384r1;
+        location / { return 200 "ok\n"; }
+    }
+}
+`,
+	},
+	{
 		name:     "haproxy",
 		image:    "haproxy:alpine",
 		confName: "haproxy.cfg",

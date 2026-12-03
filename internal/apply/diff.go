@@ -46,16 +46,28 @@ func Diff(name, a, b string) string {
 		stop := min(changed[end]+context, last)
 		n := stop - start + 1
 		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", start+1, n, start+1, n)
-		for i := start; i <= stop; i++ {
+		for i := start; i <= stop; {
 			if al[i] == bl[i] {
 				fmt.Fprintf(&out, " %s\n", al[i])
 				noEOL(i, aEOL)
+				i++
 				continue
 			}
-			fmt.Fprintf(&out, "-%s\n", al[i])
-			noEOL(i, aEOL)
-			fmt.Fprintf(&out, "+%s\n", bl[i])
-			noEOL(i, bEOL)
+			// Print a run of changed lines as all removals, then all
+			// additions, as diff and git do.
+			j := i
+			for j <= stop && al[j] != bl[j] {
+				j++
+			}
+			for k := i; k < j; k++ {
+				fmt.Fprintf(&out, "-%s\n", al[k])
+				noEOL(k, aEOL)
+			}
+			for k := i; k < j; k++ {
+				fmt.Fprintf(&out, "+%s\n", bl[k])
+				noEOL(k, bEOL)
+			}
+			i = j
 		}
 		k = end + 1
 	}

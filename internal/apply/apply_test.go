@@ -100,12 +100,14 @@ func TestDiffAppliesWithGit(t *testing.T) {
 		t.Skip("git not installed")
 	}
 	cases := map[string][2]string{
-		"one line":       {"a\nb\nc\n", "a\nB\nc\n"},
-		"no final EOL":   {"a\nb\nc", "a\nb\nC"},
-		"context no EOL": {"a\nb\nc", "A\nb\nc"},
-		"crlf":           {"a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n"},
-		"near hunks":     {"1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\nX\n3\n4\n5\n6\n7\nY\n9\n"},
-		"single line":    {"only\n", "changed\n"},
+		"one line":        {"a\nb\nc\n", "a\nB\nc\n"},
+		"no final EOL":    {"a\nb\nc", "a\nb\nC"},
+		"context no EOL":  {"a\nb\nc", "A\nb\nc"},
+		"crlf":            {"a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n"},
+		"near hunks":      {"1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\nX\n3\n4\n5\n6\n7\nY\n9\n"},
+		"single line":     {"only\n", "changed\n"},
+		"adjacent":        {"a\nb\nc\nd\n", "a\nB\nC\nd\n"},
+		"adjacent at end": {"a\nb\nc", "a\nB\nC"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -178,5 +180,13 @@ func TestLineEdit(t *testing.T) {
 		if got := c.old[:e.start] + e.text + c.old[e.end:]; got != c.new {
 			t.Errorf("lineEdit(%q, %q) rebuilds %q", c.old, c.new, got)
 		}
+	}
+}
+
+func TestDiffGroupsAdjacentLines(t *testing.T) {
+	got := Diff("f", "a\nb\nc\nd\n", "a\nB\nC\nd\n")
+	want := "--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n a\n-b\n-c\n+B\n+C\n d\n"
+	if got != want {
+		t.Errorf("Diff:\n%s\nwant:\n%s", got, want)
 	}
 }
