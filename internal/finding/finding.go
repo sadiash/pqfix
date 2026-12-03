@@ -36,6 +36,16 @@ type Finding struct {
 	Requires string `json:"requires,omitempty"`
 	// Fix is set when Status is Fixable.
 	Fix *Fix `json:"fix,omitempty"`
+
+	// Safe is a second fix for settings whose main Fix names
+	// X25519MLKEM768 in an OpenSSL group list. OpenSSL before 3.5 rejects
+	// that name, and nginx and HAProxy then refuse to start. Safe instead
+	// leaves the choice to OpenSSL's defaults, which include X25519MLKEM768
+	// from OpenSSL 3.5 and still work on older versions. pqfix uses Safe
+	// unless it knows the server's OpenSSL is 3.5 or later.
+	Safe *Fix `json:"-"`
+	// SafeProposed is the value Safe writes, such as "auto".
+	SafeProposed string `json:"-"`
 }
 
 // Fix replaces one whole line. Old and New exclude the line ending.
