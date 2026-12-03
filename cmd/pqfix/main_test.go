@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -41,5 +44,99 @@ func TestRun(t *testing.T) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
 		})
+	}
+}
+
+const brokenNginx = "server {\n    ssl_ecdh_curve X25519:prime256v1;\n}\n"
+const fixedNginx = "server {\n    ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;\n}\n"
+
+// gitRepo makes a committed git repo holding nginx.conf.
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(brokenNginx), 0o644)
+	for _, args := range [][]string{
+		{"init", "-q"}, {"add", "."}, {"commit", "-q", "-m", "x"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}
+
+func runIn(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestWriteCleanTree(t *testing.T) {
+	dir := gitRepo(t)
+	code, out, errOut := runIn(t, "--write", dir)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	if !strings.Contains(out, "--- a/nginx.conf") || !strings.Contains(out, "+    ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;") {
+		t.Errorf("diff = %q", out)
+	}
+	if !strings.Contains(errOut, "fixed 1 line in 1 file") || !strings.Contains(errOut, "OpenSSL 3.5") {
+		t.Errorf("stderr = %q", errOut)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "nginx.conf"))
+	if string(got) != fixedNginx {
+		t.Errorf("file = %q", got)
+	}
+
+	// A second scan finds nothing and a second write has nothing to do.
+	if code, _, _ := runIn(t, dir); code != 0 {
+		t.Errorf("rescan exit %d, want 0", code)
+	}
+}
+
+func TestWriteRefusesDirtyTree(t *testing.T) {
+	dir := gitRepo(t)
+	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o644)
+	code, _, errOut := runIn(t, "--write", dir)
+	if code != 2 || !strings.Contains(errOut, "uncommitted") {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "nginx.conf"))
+	if string(got) != brokenNginx {
+		t.Error("file changed despite dirty tree")
+	}
+	if code, _, errOut := runIn(t, "--write", "--force", dir); code != 0 {
+		t.Fatalf("--force: exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestWriteRefusesOutsideGit(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(brokenNginx), 0o644)
+	code, _, errOut := runIn(t, "--write", dir)
+	if code != 2 || !strings.Contains(errOut, "not in a git repository") {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestWriteNothingToFix(t *testing.T) {
+	dir := t.TempDir()
+	code, _, errOut := runIn(t, "--write", dir)
+	if code != 0 || !strings.Contains(errOut, "nothing to fix") {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+}
+
+func TestScanExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(brokenNginx), 0o644)
+	code, out, _ := runIn(t, dir)
+	if code != 1 || !strings.Contains(out, "nginx.conf:2") {
+		t.Errorf("exit %d, out %q", code, out)
 	}
 }

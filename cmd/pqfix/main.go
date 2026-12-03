@@ -3,11 +3,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/sadiash/pqfix/internal/apply"
 	"github.com/sadiash/pqfix/internal/finding"
 	"github.com/sadiash/pqfix/internal/repo"
 	"github.com/sadiash/pqfix/internal/report"
@@ -149,8 +151,84 @@ func parse(args []string, stderr io.Writer) (opts options, code int, ok bool) {
 	return opts, exitOK, true
 }
 
-// write applies fixable findings. Built in step 7.
+// write applies fixable findings, prints a unified diff to stdout and a
+// summary to stderr. It refuses to touch a dirty or missing git tree
+// unless force is set, so git can always undo its changes.
 func write(r *repo.Repo, findings []finding.Finding, force bool, stdout, stderr io.Writer) int {
-	fmt.Fprintln(stderr, "pqfix: --write is not built yet")
-	return exitError
+	counts := finding.Counts(findings)
+	left := len(findings) - counts[finding.Fixable]
+	if counts[finding.Fixable] == 0 {
+		fmt.Fprintln(stderr, "pqfix: nothing to fix.")
+		printLeft(stderr, left)
+		return exitOK
+	}
+
+	if !force {
+		dirty, err := apply.Dirty(r.Root)
+		switch {
+		case errors.Is(err, apply.ErrNotGit):
+			fmt.Fprintf(stderr, "pqfix: %s is not in a git repository, so git could not undo the changes. Run with --force to write anyway.\n", r.Root)
+			return exitError
+		case err != nil:
+			fmt.Fprintln(stderr, "pqfix: git status:", err)
+			return exitError
+		case len(dirty) > 0:
+			fmt.Fprintf(stderr, "pqfix: the git tree has %d uncommitted %s. Commit or stash them first, or run with --force.\n", len(dirty), plural(len(dirty), "change", "changes"))
+			return exitError
+		}
+	}
+
+	res, err := apply.Apply(r, findings)
+	for _, c := range res.Changes {
+		fmt.Fprint(stdout, c.Diff)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "pqfix:", err)
+		return exitError
+	}
+
+	lines := 0
+	requires := map[string]bool{}
+	applied := map[string]bool{}
+	for _, c := range res.Changes {
+		lines += c.Lines
+		applied[c.File] = true
+	}
+	skipped := map[*finding.Fix]bool{}
+	for _, s := range res.Skips {
+		skipped[s.Finding.Fix] = true
+	}
+	var needs []string
+	for _, f := range findings {
+		if f.Fix != nil && applied[f.File] && !skipped[f.Fix] && f.Requires != "" && !requires[f.Requires] {
+			requires[f.Requires] = true
+			needs = append(needs, f.Requires)
+		}
+	}
+
+	fmt.Fprintf(stderr, "pqfix: fixed %d %s in %d %s.\n", lines, plural(lines, "line", "lines"), len(res.Changes), plural(len(res.Changes), "file", "files"))
+	for _, n := range needs {
+		fmt.Fprintf(stderr, "pqfix: some fixes need %s.\n", n)
+	}
+	for _, s := range res.Skips {
+		fmt.Fprintf(stderr, "pqfix: skipped %s:%d: %s.\n", s.Finding.File, s.Finding.Line, s.Reason)
+	}
+	printLeft(stderr, left)
+	if len(res.Skips) > 0 {
+		return exitError
+	}
+	return exitOK
+}
+
+func printLeft(w io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(w, "pqfix: %d %s need a person to decide. Run pqfix without --write to see %s.\n", n, plural(n, "finding", "findings"), plural(n, "it", "them"))
+	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
