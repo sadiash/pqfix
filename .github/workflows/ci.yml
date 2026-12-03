@@ -45,3 +45,14 @@ jobs:
           test "$BROKEN" = 1
           test "$FIXED" = 0
           jq -e '.runs[0].results[0].ruleId == "nginx/ssl-ecdh-curve"' broken.sarif
+
+  # Starts nginx, HAProxy and Caddy in Docker with broken configs, fixes them
+  # with pqfix --write, and checks each handshake with pqfix verify.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -tags e2e -count=1 -v ./e2e/
