@@ -59,6 +59,13 @@ const (
 	RuleCaddyCurves        = "caddy/curves"
 	RuleGoCurvePreferences = "go/curve-preferences"
 	RuleGoVersion          = "go/go-version"
+
+	// Post-quantum key exchange exists only in TLS 1.3, so a setting that
+	// rules out TLS 1.3 blocks it too.
+	RuleNginxProtocols    = "nginx/ssl-protocols"
+	RuleHAProxyTLSVersion = "haproxy/tls-version"
+	RuleCaddyProtocols    = "caddy/protocols"
+	RuleGoMaxVersion      = "go/max-version"
 )
 
 // Rules lists every rule pqfix has.
@@ -69,6 +76,10 @@ var Rules = []RuleInfo{
 	{RuleCaddyCurves, "Caddy tls curves leave out x25519mlkem768"},
 	{RuleGoCurvePreferences, "Go tls.Config CurvePreferences leaves out tls.X25519MLKEM768"},
 	{RuleGoVersion, "go.mod targets a Go version below 1.24, which lacks tls.X25519MLKEM768"},
+	{RuleNginxProtocols, "nginx ssl_protocols leaves out TLSv1.3, which post-quantum key exchange needs"},
+	{RuleHAProxyTLSVersion, "HAProxy TLS version options rule out TLS 1.3, which post-quantum key exchange needs"},
+	{RuleCaddyProtocols, "Caddy tls protocols rule out TLS 1.3, which post-quantum key exchange needs"},
+	{RuleGoMaxVersion, "Go tls.Config MaxVersion is below TLS 1.3, which post-quantum key exchange needs"},
 }
 
 // Sort orders findings by file, then line, then rule.
