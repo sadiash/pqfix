@@ -19,6 +19,7 @@ func TestFixtures(t *testing.T) {
 // want is the part of a finding a test case checks. An empty New means the
 // finding must have no Fix.
 type want struct {
+	Rule    string // empty means the ssl_ecdh_curve rule
 	File    string
 	Line    int
 	Status  finding.Status
@@ -70,8 +71,12 @@ func checkFindings(t *testing.T, got []finding.Finding, wants []want) {
 			t.Errorf("finding %d: got %s:%d %s %q, want %s:%d %s %q",
 				i, f.File, f.Line, f.Status, f.Current, w.File, w.Line, w.Status, w.Current)
 		}
-		if f.Rule != finding.RuleNginxECDHCurve {
-			t.Errorf("finding %d: rule %q", i, f.Rule)
+		rule := w.Rule
+		if rule == "" {
+			rule = finding.RuleNginxECDHCurve
+		}
+		if f.Rule != rule {
+			t.Errorf("finding %d: rule %q, want %q", i, f.Rule, rule)
 		}
 		if !strings.HasSuffix(f.Reason, ".") {
 			t.Errorf("finding %d: reason %q does not end in a period", i, f.Reason)
@@ -89,7 +94,11 @@ func checkFindings(t *testing.T, got []finding.Finding, wants []want) {
 		if f.Fix.Old != w.Old || f.Fix.New != w.New {
 			t.Errorf("finding %d: fix\n old %q\n new %q\nwant\n old %q\n new %q", i, f.Fix.Old, f.Fix.New, w.Old, w.New)
 		}
-		if f.Proposed != PQGroup+":"+f.Current {
+		proposed := PQGroup + ":" + f.Current
+		if rule == finding.RuleNginxProtocols {
+			proposed = f.Current + " TLSv1.3"
+		}
+		if f.Proposed != proposed {
 			t.Errorf("finding %d: proposed %q", i, f.Proposed)
 		}
 		if f.Requires != "OpenSSL 3.5 or later" {
@@ -104,6 +113,107 @@ func fixable(file string, line int, current, old, new string) want {
 
 func unresolved(file string, line int, current string) want {
 	return want{File: file, Line: line, Status: finding.Unresolved, Current: current}
+}
+
+func protoFixable(file string, line int, current, old, new string) want {
+	w := fixable(file, line, current, old, new)
+	w.Rule = finding.RuleNginxProtocols
+	return w
+}
+
+func protoUnresolved(file string, line int, current string) want {
+	w := unresolved(file, line, current)
+	w.Rule = finding.RuleNginxProtocols
+	return w
+}
+
+func TestScanProtocols(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []want
+	}{
+		{
+			name:  "TLSv1.2 only",
+			files: map[string]string{"a.conf": server("    ssl_protocols TLSv1.2;")},
+			want: []want{protoFixable("a.conf", 3, "TLSv1.2",
+				"    ssl_protocols TLSv1.2;", "    ssl_protocols TLSv1.2 TLSv1.3;")},
+		},
+		{
+			name:  "old versions only",
+			files: map[string]string{"a.conf": server("    ssl_protocols   TLSv1 TLSv1.1 TLSv1.2 ;")},
+			want: []want{protoFixable("a.conf", 3, "TLSv1 TLSv1.1 TLSv1.2",
+				"    ssl_protocols   TLSv1 TLSv1.1 TLSv1.2 ;", "    ssl_protocols   TLSv1 TLSv1.1 TLSv1.2 TLSv1.3 ;")},
+		},
+		{
+			name: "already has TLSv1.3",
+			files: map[string]string{
+				"a.conf": server("    ssl_protocols TLSv1.2 TLSv1.3;"),
+				"b.conf": server("    ssl_protocols TLSv1 TLSv1.1 TLSv1.2 tlsv1.3;"),
+				"c.conf": server("    ssl_protocols TLSv1.3;"),
+			},
+		},
+		{
+			name:  "comment after the directive",
+			files: map[string]string{"a.conf": server("	ssl_protocols TLSv1.2;  # old clients")},
+			want: []want{protoFixable("a.conf", 3, "TLSv1.2",
+				"	ssl_protocols TLSv1.2;  # old clients", "	ssl_protocols TLSv1.2 TLSv1.3;  # old clients")},
+		},
+		{
+			name:  "commented-out directive",
+			files: map[string]string{"a.conf": server("    # ssl_protocols TLSv1.2;")},
+		},
+		{
+			name: "variables and templates",
+			files: map[string]string{
+				"a.conf":          server("    ssl_protocols $protocols;"),
+				"b.conf.template": server("    ssl_protocols ${SSL_PROTOCOLS};"),
+				"c.conf.tmpl":     server("    ssl_protocols {{ .Values.protocols }};"),
+			},
+			want: []want{
+				protoUnresolved("a.conf", 3, "$protocols"),
+				protoUnresolved("b.conf.template", 3, "${SSL_PROTOCOLS}"),
+				protoUnresolved("c.conf.tmpl", 3, "{{ .Values.protocols }}"),
+			},
+		},
+		{
+			name:  "quoted protocols",
+			files: map[string]string{"a.conf": server(`    ssl_protocols "TLSv1.2" 'TLSv1.1';`)},
+			want: []want{protoFixable("a.conf", 3, `"TLSv1.2" 'TLSv1.1'`,
+				`    ssl_protocols "TLSv1.2" 'TLSv1.1';`, `    ssl_protocols "TLSv1.2" 'TLSv1.1' TLSv1.3;`)},
+		},
+		{
+			name: "h5bp policy_balanced.conf",
+			files: map[string]string{"h5bp/tls/policy_balanced.conf": "ssl_protocols TLSv1.2;\n" +
+				"ssl_ciphers EECDH+CHACHA20:EECDH+AES;\n" +
+				"ssl_ecdh_curve X25519:prime256v1:secp521r1:secp384r1;\n"},
+			want: []want{
+				protoFixable("h5bp/tls/policy_balanced.conf", 1, "TLSv1.2",
+					"ssl_protocols TLSv1.2;", "ssl_protocols TLSv1.2 TLSv1.3;"),
+				fixable("h5bp/tls/policy_balanced.conf", 3, "X25519:prime256v1:secp521r1:secp384r1",
+					"ssl_ecdh_curve X25519:prime256v1:secp521r1:secp384r1;",
+					"ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp521r1:secp384r1;"),
+			},
+		},
+		{
+			name: "both rules on one line, reached by include",
+			files: map[string]string{
+				"nginx.conf": "http { include tls-params; }\n",
+				"tls-params": "ssl_protocols TLSv1.2; ssl_ecdh_curve X25519;\n",
+			},
+			want: []want{
+				fixable("tls-params", 1, "X25519",
+					"ssl_protocols TLSv1.2; ssl_ecdh_curve X25519;", "ssl_protocols TLSv1.2; ssl_ecdh_curve X25519MLKEM768:X25519;"),
+				protoFixable("tls-params", 1, "TLSv1.2",
+					"ssl_protocols TLSv1.2; ssl_ecdh_curve X25519;", "ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519;"),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFindings(t, scanFiles(t, tc.files), tc.want)
+		})
+	}
 }
 
 // server wraps one line in a minimal server block. The line is line 3.

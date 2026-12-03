@@ -1,5 +1,6 @@
-// Package nginx finds ssl_ecdh_curve lines in nginx configs that leave out the
-// post-quantum group.
+// Package nginx finds settings in nginx configs that block post-quantum key
+// exchange: ssl_ecdh_curve lines that leave out the post-quantum group, and
+// ssl_protocols lines that leave out TLS 1.3, the only version that has it.
 package nginx
 
 import (
@@ -17,7 +18,13 @@ import (
 const PQGroup = "X25519MLKEM768"
 
 // requires is the runtime a fix needs: OpenSSL knows X25519MLKEM768 from 3.5.
+// Both rules use it. TLS 1.3 alone needs only OpenSSL 1.1.1, but adding it
+// brings post-quantum key exchange only from OpenSSL 3.5, with or without an
+// ssl_ecdh_curve line.
 const requires = "OpenSSL 3.5 or later"
+
+// tls13 is nginx's name for TLS 1.3 in ssl_protocols.
+const tls13 = "TLSv1.3"
 
 // templateExts are suffixes a template engine adds to a config file name.
 // pqfix strips one of them before it checks the name. A literal value in a
@@ -74,8 +81,8 @@ func looksLikeConfig(rel string) bool {
 	return false
 }
 
-// Scan reports each ssl_ecdh_curve directive that leaves out X25519MLKEM768.
-// It reads every file whose name looks like nginx config, then follows
+// Scan reports each ssl_ecdh_curve directive that leaves out X25519MLKEM768
+// and each ssl_protocols directive that leaves out TLSv1.3. It reads every file whose name looks like nginx config, then follows
 // include lines to reach files with other names. It reads each file once.
 func Scan(r *repo.Repo) ([]finding.Finding, error) {
 	s := &scanner{r: r, files: map[string]bool{}, seen: map[string]bool{}}
@@ -120,18 +127,22 @@ func (s *scanner) visit(rel, confDir string) error {
 	var includes []string
 	for i, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSuffix(raw, "\r")
-		reported := false
+		// nginx rejects a repeated directive in one block, and a Fix
+		// replaces the whole line, so each rule reports once per line.
+		reported := map[string]bool{}
 		for _, st := range lexLine(line, i == 0) {
 			switch st.name {
-			case "ssl_ecdh_curve":
-				// nginx rejects a second ssl_ecdh_curve in one block, and a
-				// Fix replaces the whole line, so report one per line.
-				if reported {
+			case "ssl_ecdh_curve", "ssl_protocols":
+				if reported[st.name] {
 					continue
+				}
+				check := checkCurve
+				if st.name == "ssl_protocols" {
+					check = checkProtocols
 				}
 				if f, ok := check(rel, i+1, line, st); ok {
 					s.out = append(s.out, f)
-					reported = true
+					reported[st.name] = true
 				}
 			case "include":
 				includes = append(includes, s.resolve(st.value(line), path.Dir(rel), confDir)...)
@@ -186,8 +197,9 @@ func (s *scanner) resolve(arg, fromDir, confDir string) []string {
 	return nil
 }
 
-// check turns one ssl_ecdh_curve directive into a finding, if it needs one.
-func check(rel string, lineNo int, line string, st stmt) (finding.Finding, bool) {
+// checkCurve turns one ssl_ecdh_curve directive into a finding, if it
+// needs one.
+func checkCurve(rel string, lineNo int, line string, st stmt) (finding.Finding, bool) {
 	cur := st.value(line)
 	if strings.TrimSpace(cur) == "" || hasPQ(cur) {
 		return finding.Finding{}, false
@@ -208,6 +220,39 @@ func check(rel string, lineNo int, line string, st stmt) (finding.Finding, bool)
 	f.Reason = fmt.Sprintf("ssl_ecdh_curve sets %s, which leaves out %s.", cur, PQGroup)
 	f.Requires = requires
 	f.Fix = &finding.Fix{Old: line, New: line[:st.vs] + f.Proposed + line[st.ve:]}
+	return f, true
+}
+
+// checkProtocols turns one ssl_protocols directive into a finding if its
+// list leaves out TLSv1.3. A list that has TLSv1.3 next to older versions
+// gets no finding: dropping old versions is not pqfix's job.
+func checkProtocols(rel string, lineNo int, line string, st stmt) (finding.Finding, bool) {
+	if st.vs < 0 {
+		return finding.Finding{}, false
+	}
+	cur := line[st.as:st.ae]
+	for _, p := range strings.Fields(cur) {
+		// nginx compares protocol names without regard to case.
+		if strings.EqualFold(strings.Trim(p, `"'`), tls13) {
+			return finding.Finding{}, false
+		}
+	}
+	f := finding.Finding{
+		File:    rel,
+		Line:    lineNo,
+		Rule:    finding.RuleNginxProtocols,
+		Current: cur,
+	}
+	if placeholder(cur) {
+		f.Status = finding.Unresolved
+		f.Reason = fmt.Sprintf("ssl_protocols is set from %s, so pqfix cannot tell whether it allows %s.", cur, tls13)
+		return f, true
+	}
+	f.Status = finding.Fixable
+	f.Proposed = cur + " " + tls13
+	f.Reason = fmt.Sprintf("ssl_protocols allows only %s, and post-quantum key exchange needs TLS 1.3.", cur)
+	f.Requires = requires
+	f.Fix = &finding.Fix{Old: line, New: line[:st.ae] + " " + tls13 + line[st.ae:]}
 	return f, true
 }
 
@@ -240,11 +285,13 @@ func placeholder(v string) bool {
 }
 
 // stmt is one directive found on a line. vs and ve bound its first argument
-// in the line, inside the quotes if it is quoted. vs < 0 means no argument
-// on this line.
+// in the line, inside the quotes if it is quoted. as and ae bound all its
+// arguments on this line, quotes included, with no space at either end.
+// vs < 0 means no argument on this line.
 type stmt struct {
 	name   string
 	vs, ve int
+	as, ae int
 }
 
 func (st stmt) value(line string) string {
@@ -286,7 +333,7 @@ func lexLine(line string, first bool) []stmt {
 			i++
 		}
 		st := stmt{name: line[start:i], vs: -1}
-		if st.name != "ssl_ecdh_curve" && st.name != "include" {
+		if st.name != "ssl_ecdh_curve" && st.name != "ssl_protocols" && st.name != "include" {
 			i = skipStatement(line, i)
 			continue
 		}
@@ -297,6 +344,7 @@ func lexLine(line string, first bool) []stmt {
 			out = append(out, st)
 			continue
 		}
+		st.as = i
 		if q := line[i]; q == '"' || q == '\'' {
 			end := skipQuoted(line, i)
 			st.vs, st.ve = i+1, end
@@ -304,6 +352,10 @@ func lexLine(line string, first bool) []stmt {
 				st.ve = end - 1
 			}
 			i = skipStatement(line, end)
+			st.ae = i
+			for st.ae > st.as && isSpace(line[st.ae-1]) {
+				st.ae--
+			}
 		} else {
 			st.vs = i
 			for i < n {
@@ -321,6 +373,7 @@ func lexLine(line string, first bool) []stmt {
 			for st.ve > st.vs && isSpace(line[st.ve-1]) {
 				st.ve--
 			}
+			st.ae = st.ve
 		}
 		out = append(out, st)
 	}
