@@ -7,44 +7,150 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/sadiash/pqfix/internal/finding"
+	"github.com/sadiash/pqfix/internal/repo"
+	"github.com/sadiash/pqfix/internal/report"
+	"github.com/sadiash/pqfix/internal/scan"
+	"github.com/sadiash/pqfix/internal/verify"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usage = `Usage:
-  pqfix [path]                    scan a repo and print proposed fixes
-  pqfix --write [path]            apply the fixes in place
-  pqfix verify host[:port] ...    check that servers pick X25519MLKEM768
+const usage = `pqfix finds TLS settings that turn off post-quantum key exchange and fixes them.
+
+Usage:
+  pqfix [flags] [path]                  scan path (default .) and print proposed fixes
+  pqfix --write [path]                  apply the fixes in place
+  pqfix verify [flags] host[:port] ...  check that servers pick X25519MLKEM768
 
 Flags:
+  --write     apply every fixable finding and print a unified diff
+  --force     with --write, run even if the git tree has changes
   --json      print findings as JSON
   --sarif     print findings as SARIF for GitHub code scanning
   --version   print the version
+
+Exit codes: 0 no findings, 1 findings, 2 error.
+Run "pqfix verify --help" for verify flags.
 `
+
+// Exit codes.
+const (
+	exitOK       = 0
+	exitFindings = 1
+	exitError    = 2
+)
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+type options struct {
+	write, force, json, sarif, version bool
+	path                               string
+}
+
 // run parses args and returns the exit code.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "verify" {
+		return verify.Run(args[1:], stdout, stderr)
+	}
+
+	opts, code, ok := parse(args, stderr)
+	if !ok {
+		return code
+	}
+	if opts.version {
+		fmt.Fprintln(stdout, "pqfix", version)
+		return exitOK
+	}
+
+	r, err := repo.Open(opts.path)
+	if err != nil {
+		fmt.Fprintln(stderr, "pqfix:", err)
+		return exitError
+	}
+	findings, err := scan.Run(r)
+	if err != nil {
+		fmt.Fprintln(stderr, "pqfix:", err)
+		return exitError
+	}
+
+	if opts.write {
+		return write(r, findings, opts.force, stdout, stderr)
+	}
+
+	switch {
+	case opts.json:
+		err = report.JSON(stdout, findings, version)
+	case opts.sarif:
+		err = report.SARIF(stdout, findings, version)
+	default:
+		err = report.Text(stdout, findings)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "pqfix:", err)
+		return exitError
+	}
+	if len(findings) > 0 {
+		return exitFindings
+	}
+	return exitOK
+}
+
+// parse reads flags, which may come before or after the path. On failure
+// or --help it returns ok=false and the exit code to use.
+func parse(args []string, stderr io.Writer) (opts options, code int, ok bool) {
 	fs := flag.NewFlagSet("pqfix", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage) }
-	showVersion := fs.Bool("version", false, "print the version")
+	fs.BoolVar(&opts.write, "write", false, "")
+	fs.BoolVar(&opts.force, "force", false, "")
+	fs.BoolVar(&opts.json, "json", false, "")
+	fs.BoolVar(&opts.sarif, "sarif", false, "")
+	fs.BoolVar(&opts.version, "version", false, "")
 
-	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			return 0
+	var paths []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if err == flag.ErrHelp {
+				return opts, exitOK, false
+			}
+			return opts, exitError, false
 		}
-		return 2
-	}
-	if *showVersion {
-		fmt.Fprintln(stdout, "pqfix", version)
-		return 0
+		args = fs.Args()
+		if len(args) == 0 {
+			break
+		}
+		paths = append(paths, args[0])
+		args = args[1:]
 	}
 
-	fmt.Fprintln(stderr, "pqfix: scanning is not built yet")
-	return 2
+	switch {
+	case len(paths) > 1:
+		fmt.Fprintln(stderr, "pqfix: give one path at most")
+		return opts, exitError, false
+	case opts.json && opts.sarif:
+		fmt.Fprintln(stderr, "pqfix: use --json or --sarif, not both")
+		return opts, exitError, false
+	case opts.write && (opts.json || opts.sarif):
+		fmt.Fprintln(stderr, "pqfix: --write prints a diff; it cannot be combined with --json or --sarif")
+		return opts, exitError, false
+	case opts.force && !opts.write:
+		fmt.Fprintln(stderr, "pqfix: --force only applies with --write")
+		return opts, exitError, false
+	}
+	opts.path = "."
+	if len(paths) == 1 {
+		opts.path = paths[0]
+	}
+	return opts, exitOK, true
+}
+
+// write applies fixable findings. Built in step 7.
+func write(r *repo.Repo, findings []finding.Finding, force bool, stdout, stderr io.Writer) int {
+	fmt.Fprintln(stderr, "pqfix: --write is not built yet")
+	return exitError
 }
