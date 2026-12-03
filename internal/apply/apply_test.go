@@ -152,3 +152,31 @@ func TestDirty(t *testing.T) {
 		t.Fatalf("clean: dirty = %v, err = %v", d, err)
 	}
 }
+
+func TestLinesMergesFixesOnOneLine(t *testing.T) {
+	old := "    ssl_protocols TLSv1.2; ssl_ecdh_curve X25519;"
+	src := "server {\n" + old + "\r\n}\n"
+	out, n, skips := Lines(src, []finding.Finding{
+		fix("f", 2, old, "    ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519;"),
+		fix("f", 2, old, "    ssl_protocols TLSv1.2; ssl_ecdh_curve X25519MLKEM768:X25519;"),
+	})
+	want := "server {\n    ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519MLKEM768:X25519;\r\n}\n"
+	if out != want || n != 1 || len(skips) != 0 {
+		t.Errorf("out=%q n=%d skips=%v", out, n, skips)
+	}
+}
+
+func TestLineEdit(t *testing.T) {
+	for _, c := range []struct{ old, new string }{
+		{"curves X25519:P-256", "curves X25519MLKEM768:X25519:P-256"},
+		{"a b", "a c b"},
+		{"abc", "abc"},
+		{"", "x"},
+		{"aaa", "aaaa"},
+	} {
+		e := lineEdit(c.old, c.new)
+		if got := c.old[:e.start] + e.text + c.old[e.end:]; got != c.new {
+			t.Errorf("lineEdit(%q, %q) rebuilds %q", c.old, c.new, got)
+		}
+	}
+}

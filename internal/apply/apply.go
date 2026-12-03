@@ -72,35 +72,91 @@ func Apply(r *repo.Repo, fs []finding.Finding) (Result, error) {
 }
 
 // Lines applies fixes to src and returns the new text, the number of lines
-// changed and the fixes it skipped.
+// changed and the fixes it skipped. Several fixes on one line are merged
+// when each changes a different part of the line.
 func Lines(src string, fs []finding.Finding) (string, int, []Skip) {
 	lines := strings.Split(src, "\n")
-	applied := 0
 	var skips []Skip
-	done := map[int]bool{}
+	byLine := map[int][]finding.Finding{}
+	var order []int
 	for _, f := range fs {
 		i := f.Line - 1
 		if i < 0 || i >= len(lines) {
 			skips = append(skips, Skip{f, "line is past the end of the file"})
 			continue
 		}
-		if done[i] {
-			skips = append(skips, Skip{f, "another fix already changed this line"})
-			continue
+		if _, ok := byLine[i]; !ok {
+			order = append(order, i)
 		}
+		byLine[i] = append(byLine[i], f)
+	}
+
+	applied := 0
+	for _, i := range order {
 		cur, cr := strings.CutSuffix(lines[i], "\r")
-		if cur != f.Fix.Old {
-			skips = append(skips, Skip{f, "the line changed since the scan"})
+		var edits []edit
+		for _, f := range byLine[i] {
+			if cur != f.Fix.Old {
+				skips = append(skips, Skip{f, "the line changed since the scan"})
+				continue
+			}
+			e := lineEdit(f.Fix.Old, f.Fix.New)
+			e.f = f
+			if e.overlapsAny(edits) {
+				skips = append(skips, Skip{f, "another fix changes the same part of this line"})
+				continue
+			}
+			edits = append(edits, e)
+		}
+		if len(edits) == 0 {
 			continue
 		}
-		lines[i] = f.Fix.New
-		if cr {
-			lines[i] += "\r"
+		// Apply from the end of the line so earlier offsets stay valid.
+		sort.Slice(edits, func(a, b int) bool { return edits[a].start > edits[b].start })
+		for _, e := range edits {
+			cur = cur[:e.start] + e.text + cur[e.end:]
 		}
-		done[i] = true
+		if cr {
+			cur += "\r"
+		}
+		lines[i] = cur
 		applied++
 	}
 	return strings.Join(lines, "\n"), applied, skips
+}
+
+// edit replaces old[start:end] with text.
+type edit struct {
+	start, end int
+	text       string
+	f          finding.Finding
+}
+
+// lineEdit finds the one region where old and new differ.
+func lineEdit(old, new string) edit {
+	p := 0
+	for p < len(old) && p < len(new) && old[p] == new[p] {
+		p++
+	}
+	q := 0
+	for q < len(old)-p && q < len(new)-p && old[len(old)-1-q] == new[len(new)-1-q] {
+		q++
+	}
+	return edit{start: p, end: len(old) - q, text: new[p : len(new)-q]}
+}
+
+// overlapsAny reports whether e touches the region of any other edit. Two
+// insertions at the same point count as overlapping.
+func (e edit) overlapsAny(others []edit) bool {
+	for _, o := range others {
+		if e.start < o.end && o.start < e.end {
+			return true
+		}
+		if e.start == o.start || e.end == o.end {
+			return true
+		}
+	}
+	return false
 }
 
 // writeFile replaces path with data, keeping its permissions.
