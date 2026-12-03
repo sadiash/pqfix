@@ -59,12 +59,20 @@ type server struct {
 	port     string // TLS port inside the container
 	broken   string
 	args     []string // extra docker run args before the image
+	// write holds extra pqfix --write arguments, such as --openssl 3.5.
+	// Without --openssl, pqfix knows no OpenSSL version here and writes the
+	// safe fix, which leaves the groups to OpenSSL's defaults.
+	write []string
+	// oldOpenSSL marks an image with OpenSSL before 3.5. The fixed server
+	// must start, but cannot offer X25519MLKEM768, so verify still fails.
+	oldOpenSSL bool
 }
 
 var servers = []server{
 	{
 		name:     "nginx",
 		image:    "nginx:alpine",
+		write:    []string{"--openssl", "3.5"},
 		confName: "nginx.conf",
 		confPath: "/etc/nginx/nginx.conf",
 		port:     "443",
@@ -105,6 +113,7 @@ http {
 	{
 		name:     "haproxy",
 		image:    "haproxy:alpine",
+		write:    []string{"--openssl", "3.5"},
 		confName: "haproxy.cfg",
 		confPath: "/usr/local/etc/haproxy/haproxy.cfg",
 		port:     "8443",
@@ -142,6 +151,28 @@ defaults
 frontend https
     bind :8443 ssl crt /certs/combined.pem ssl-max-ver TLSv1.2 curves X25519:P-256
     http-request return status 200 content-type text/plain string ok
+`,
+	},
+	{
+		// Debian 12's nginx links OpenSSL 3.0, which rejects the name
+		// X25519MLKEM768. pqfix's default fix must keep the server running.
+		name:       "nginx-openssl30",
+		image:      "nginx:1.26-bookworm",
+		confName:   "nginx.conf",
+		confPath:   "/etc/nginx/nginx.conf",
+		port:       "443",
+		oldOpenSSL: true,
+		broken: `events {}
+http {
+    server {
+        listen 443 ssl;
+        ssl_certificate     /certs/cert.pem;
+        ssl_certificate_key /certs/key.pem;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ecdh_curve      X25519:prime256v1;
+        location / { return 200 "ok\n"; }
+    }
+}
 `,
 	},
 	{
@@ -191,15 +222,22 @@ func TestServers(t *testing.T) {
 			if code != 1 || !strings.Contains(out, "fixable") {
 				t.Fatalf("scan: exit %d, output:\n%s", code, out)
 			}
-			out, code = run(t, pqfix, "--write", "--force", conf)
+			out, code = run(t, pqfix, append(append([]string{"--write", "--force"}, s.write...), conf)...)
 			if code != 0 {
 				t.Fatalf("write: exit %d, output:\n%s", code, out)
 			}
 			t.Logf("diff:\n%s", out)
 
-			// 3. The fixed config must pass verify.
+			// 3. The fixed server must start. On OpenSSL 3.5 it must pass
+			// verify; on older OpenSSL it answers without X25519MLKEM768.
 			addr = start(t, s, confFile, certs)
 			out, code = run(t, pqfix, "verify", "--insecure", addr)
+			if s.oldOpenSSL {
+				if code != 1 || !strings.Contains(out, "does not offer X25519MLKEM768") {
+					t.Fatalf("fixed on old OpenSSL: verify exit %d, output:\n%s", code, out)
+				}
+				return
+			}
 			if code != 0 || !strings.HasPrefix(out, "pass") {
 				t.Fatalf("fixed: verify exit %d, output:\n%s", code, out)
 			}
