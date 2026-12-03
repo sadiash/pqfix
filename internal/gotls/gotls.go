@@ -1,6 +1,7 @@
 // Package gotls finds tls.Config values in Go source whose CurvePreferences leave
-// out the post-quantum group, GODEBUG settings that turn it off, and go.mod
-// files whose go directive is below 1.24.
+// out the post-quantum group or whose MaxVersion is below TLS 1.3, GODEBUG
+// settings that turn the group off, and go.mod files whose go directive is
+// below 1.24.
 package gotls
 
 import (
@@ -37,6 +38,17 @@ var pqNames = map[string]bool{
 
 // pqValues are the code points of pqNames, for lists written as numbers.
 var pqValues = map[int64]bool{4588: true, 4587: true, 4589: true, 514: true}
+
+// oldVersions are the crypto/tls version constants below TLS 1.3.
+var oldVersions = map[string]bool{
+	"VersionTLS12": true,
+	"VersionTLS11": true,
+	"VersionTLS10": true,
+	"VersionSSL30": true,
+}
+
+// tls13 is the wire value of TLS 1.3.
+const tls13 = 0x0304
 
 // tlsUsers are imports that mark a module as one that speaks TLS.
 var tlsUsers = map[string]bool{"crypto/tls": true, "net/http": true}
@@ -198,8 +210,15 @@ func (s *fileScan) visit(n ast.Node) bool {
 			if !ok {
 				continue
 			}
-			if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "CurvePreferences" {
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			switch key.Name {
+			case "CurvePreferences":
 				s.check(kv.Value, true)
+			case "MaxVersion":
+				s.checkMaxVersion(kv.Value, true)
 			}
 		}
 	case *ast.AssignStmt:
@@ -207,8 +226,15 @@ func (s *fileScan) visit(n ast.Node) bool {
 			return true
 		}
 		for i, lhs := range n.Lhs {
-			if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "CurvePreferences" {
+			sel, ok := lhs.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			switch sel.Sel.Name {
+			case "CurvePreferences":
 				s.check(n.Rhs[i], false)
+			case "MaxVersion":
+				s.checkMaxVersion(n.Rhs[i], false)
 			}
 		}
 	}
@@ -283,14 +309,118 @@ func (s *fileScan) text(e ast.Expr) string {
 }
 
 func (s *fileScan) unresolved(v ast.Expr) {
+	s.unresolvedRule(v, finding.RuleGoCurvePreferences,
+		"CurvePreferences comes from an expression pqfix cannot read, so check by hand that it includes "+PQCurve+".")
+}
+
+func (s *fileScan) unresolvedRule(v ast.Expr, rule, reason string) {
 	s.out = append(s.out, finding.Finding{
 		File:    s.rel,
 		Line:    s.fset.Position(v.Pos()).Line,
-		Rule:    finding.RuleGoCurvePreferences,
+		Rule:    rule,
 		Status:  finding.Unresolved,
 		Current: s.text(v),
-		Reason:  "CurvePreferences comes from an expression pqfix cannot read, so check by hand that it includes " + PQCurve + ".",
+		Reason:  reason,
 	})
+}
+
+// lineEdit replaces src[from:to] with text. It returns the whole line before
+// and after, without the line ending, and false if the edit spans lines or
+// the patched file no longer parses.
+func (s *fileScan) lineEdit(from, to int, text string) (old, repl string, ok bool) {
+	if bytes.IndexByte(s.src[from:to], '\n') >= 0 {
+		return "", "", false
+	}
+	start := bytes.LastIndexByte(s.src[:from], '\n') + 1
+	end := bytes.IndexByte(s.src[from:], '\n')
+	if end < 0 {
+		end = len(s.src)
+	} else {
+		end += from
+	}
+	old = strings.TrimSuffix(string(s.src[start:end]), "\r")
+	repl = old[:from-start] + text + old[to-start:]
+
+	patched := make([]byte, 0, len(s.src)+len(text))
+	patched = append(patched, s.src[:from]...)
+	patched = append(patched, text...)
+	patched = append(patched, s.src[to:]...)
+	if _, err := parser.ParseFile(token.NewFileSet(), s.rel, patched, 0); err != nil {
+		return "", "", false
+	}
+	return old, repl, true
+}
+
+// checkMaxVersion reports a MaxVersion value below TLS 1.3. inConfig is true
+// for a field in a tls.Config literal; in an assignment a literal that is
+// not an integer belongs to some other type and gives no finding.
+func (s *fileScan) checkMaxVersion(v ast.Expr, inConfig bool) {
+	const unresolvedReason = "MaxVersion comes from an expression pqfix cannot read, so check by hand that it allows TLS 1.3."
+	qual := ""
+	if lit, ok := v.(*ast.BasicLit); ok {
+		if lit.Kind != token.INT {
+			if inConfig {
+				s.unresolvedRule(v, finding.RuleGoMaxVersion, unresolvedReason)
+			}
+			return
+		}
+		n, err := strconv.ParseInt(lit.Value, 0, 64)
+		if err != nil {
+			s.unresolvedRule(v, finding.RuleGoMaxVersion, unresolvedReason)
+			return
+		}
+		if n == 0 || n >= tls13 {
+			return // 0 means Go's default maximum, TLS 1.3
+		}
+		qual = s.importQualifier()
+	} else {
+		name, ok := s.tlsName(v)
+		if !ok || (name != "VersionTLS13" && !oldVersions[name]) {
+			s.unresolvedRule(v, finding.RuleGoMaxVersion, unresolvedReason)
+			return
+		}
+		if !oldVersions[name] {
+			return
+		}
+		qual = qualifier(v)
+	}
+
+	proposed := qual + "VersionTLS13"
+	old, repl, ok := s.lineEdit(s.offset(v.Pos()), s.offset(v.End()), proposed)
+	if !ok {
+		s.unresolvedRule(v, finding.RuleGoMaxVersion, unresolvedReason)
+		return
+	}
+	s.out = append(s.out, finding.Finding{
+		File:     s.rel,
+		Line:     s.fset.Position(v.Pos()).Line,
+		Rule:     finding.RuleGoMaxVersion,
+		Status:   finding.Fixable,
+		Current:  s.text(v),
+		Proposed: proposed,
+		Reason:   "MaxVersion caps connections below TLS 1.3, and post-quantum key exchange exists only in TLS 1.3.",
+		Requires: requires,
+		Fix:      &finding.Fix{Old: old, New: repl},
+	})
+}
+
+// importQualifier returns the prefix for a crypto/tls name in this file:
+// "tls." for the usual import, the alias for a renamed one, "" for a dot
+// import.
+func (s *fileScan) importQualifier() string {
+	if s.names["tls"] {
+		return "tls."
+	}
+	best := ""
+	for n := range s.names {
+		if best == "" || n < best {
+			best = n
+		}
+	}
+	if best == "" {
+		return ""
+	}
+	return best + "."
 }
 
 // fixable inserts pq before the first element of lit, on that element's line.
@@ -301,23 +431,9 @@ func (s *fileScan) fixable(lit *ast.CompositeLit, pq string) {
 	}
 	first := lit.Elts[0]
 	off := s.offset(first.Pos())
-	start := bytes.LastIndexByte(s.src[:off], '\n') + 1
-	end := bytes.IndexByte(s.src[off:], '\n')
-	if end < 0 {
-		end = len(s.src)
-	} else {
-		end += off
-	}
-	old := strings.TrimSuffix(string(s.src[start:end]), "\r")
-	col := off - start
-	repl := old[:col] + pq + ", " + old[col:]
-
 	// The patched file must still parse; if not, do not offer the fix.
-	patched := make([]byte, 0, len(s.src)+len(pq)+2)
-	patched = append(patched, s.src[:off]...)
-	patched = append(patched, pq+", "...)
-	patched = append(patched, s.src[off:]...)
-	if _, err := parser.ParseFile(token.NewFileSet(), s.rel, patched, 0); err != nil {
+	old, repl, ok := s.lineEdit(off, off, pq+", ")
+	if !ok {
 		s.unresolved(lit)
 		return
 	}

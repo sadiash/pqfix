@@ -31,6 +31,7 @@ type want struct {
 func TestScan(t *testing.T) {
 	const cp = finding.RuleGoCurvePreferences
 	const gv = finding.RuleGoVersion
+	const mv = finding.RuleGoMaxVersion
 	tlsMain := "package main\n\nimport \"crypto/tls\"\n\nvar _ = tls.Config{}\n"
 	plainMain := "package main\n\nfunc main() {}\n"
 
@@ -301,6 +302,134 @@ func main() {}
 				{"go.mod", 5, cp, finding.Unresolved, "godebug tlsmlkem=0", ""},
 				{"go.mod", 9, cp, finding.Unresolved, "default=go1.21 // old", ""},
 			},
+		},
+		{
+			name: "MaxVersion VersionTLS12",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var c = &tls.Config{
+	MinVersion: tls.VersionTLS10,
+	MaxVersion: tls.VersionTLS12, // old clients
+}
+`},
+			want: []want{{"main.go", 7, mv, finding.Fixable, "tls.VersionTLS12",
+				"\tMaxVersion: tls.VersionTLS13, // old clients"}},
+		},
+		{
+			name: "MaxVersion VersionTLS11",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var c = &tls.Config{
+	MinVersion: tls.VersionTLS10,
+	MaxVersion: tls.VersionTLS11, // old clients
+}
+`},
+			want: []want{{"main.go", 7, mv, finding.Fixable, "tls.VersionTLS11",
+				"\tMaxVersion: tls.VersionTLS13, // old clients"}},
+		},
+		{
+			name: "MaxVersion VersionTLS10",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var c = &tls.Config{
+	MinVersion: tls.VersionTLS10,
+	MaxVersion: tls.VersionTLS10, // old clients
+}
+`},
+			want: []want{{"main.go", 7, mv, finding.Fixable, "tls.VersionTLS10",
+				"\tMaxVersion: tls.VersionTLS13, // old clients"}},
+		},
+		{
+			name: "MaxVersion VersionSSL30",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var c = &tls.Config{
+	MinVersion: tls.VersionTLS10,
+	MaxVersion: tls.VersionSSL30, // old clients
+}
+`},
+			want: []want{{"main.go", 7, mv, finding.Fixable, "tls.VersionSSL30",
+				"\tMaxVersion: tls.VersionTLS13, // old clients"}},
+		},
+		{
+			name: "MaxVersion numeric literal",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var c = tls.Config{MaxVersion: 0x0303}
+`},
+			want: []want{{"main.go", 5, mv, finding.Fixable, "0x0303",
+				"var c = tls.Config{MaxVersion: tls.VersionTLS13}"}},
+		},
+		{
+			name: "MaxVersion renamed import, min TLS 1.3",
+			files: map[string]string{"main.go": `package main
+
+import ctls "crypto/tls"
+
+var c = &ctls.Config{MinVersion: ctls.VersionTLS13, MaxVersion: ctls.VersionTLS12}
+`},
+			want: []want{{"main.go", 5, mv, finding.Fixable, "ctls.VersionTLS12",
+				"var c = &ctls.Config{MinVersion: ctls.VersionTLS13, MaxVersion: ctls.VersionTLS13}"}},
+		},
+		{
+			name: "MaxVersion dot import numeric",
+			files: map[string]string{"main.go": `package main
+
+import . "crypto/tls"
+
+var c = &Config{MaxVersion: 771}
+`},
+			want: []want{{"main.go", 5, mv, finding.Fixable, "771",
+				"var c = &Config{MaxVersion: VersionTLS13}"}},
+		},
+		{
+			name: "MaxVersion assignment",
+			files: map[string]string{"main.go": "package main\r\n\r\nimport \"crypto/tls\"\r\n\r\n" +
+				"func f(c *tls.Config) {\r\n\tc.MaxVersion = tls.VersionTLS12\r\n}\r\n"},
+			want: []want{{"main.go", 6, mv, finding.Fixable, "tls.VersionTLS12",
+				"\tc.MaxVersion = tls.VersionTLS13"}},
+		},
+		{
+			name: "MaxVersion variable",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var maxV uint16 = tls.VersionTLS12
+var c = &tls.Config{MaxVersion: maxV}
+
+func f(c *tls.Config) { c.MaxVersion = maxV }
+`},
+			want: []want{
+				{"main.go", 6, mv, finding.Unresolved, "maxV", ""},
+				{"main.go", 8, mv, finding.Unresolved, "maxV", ""},
+			},
+		},
+		{
+			name: "MaxVersion TLS 1.3, zero or absent",
+			files: map[string]string{"main.go": `package main
+
+import "crypto/tls"
+
+var a = &tls.Config{MaxVersion: tls.VersionTLS13}
+var b = &tls.Config{MaxVersion: 0}
+var c = &tls.Config{MaxVersion: 0x0304}
+var d = &tls.Config{MinVersion: tls.VersionTLS12}
+
+type opts struct{ MaxVersion string }
+
+func f(o *opts) { o.MaxVersion = "1.2" }
+`},
 		},
 	}
 
