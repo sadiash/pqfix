@@ -3,6 +3,8 @@
 package fixture
 
 import (
+	"github.com/sadiash/pqfix/internal/finding"
+	"github.com/sadiash/pqfix/internal/repo"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,4 +94,77 @@ func changedLines(a, b string) int {
 		}
 	}
 	return n
+}
+
+// ScanFunc is a rule's Scan function.
+type ScanFunc func(*repo.Repo) ([]finding.Finding, error)
+
+// CheckScan runs scan over testdata/<kind>/broken and testdata/<kind>/fixed.
+// The broken samples must give fixable findings whose fixes, applied line by
+// line, turn each broken file into its fixed file. The fixed samples must
+// give no findings.
+func CheckScan(t *testing.T, kind string, scan ScanFunc) {
+	t.Helper()
+
+	fixed, err := repo.Open(filepath.Join(Dir(kind), "fixed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := scan(fixed)
+	if err != nil {
+		t.Fatalf("scan fixed: %v", err)
+	}
+	for _, f := range fs {
+		t.Errorf("%s/fixed: unexpected finding %s:%d %s %s", kind, f.File, f.Line, f.Rule, f.Status)
+	}
+
+	broken, err := repo.Open(filepath.Join(Dir(kind), "broken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err = scan(broken)
+	if err != nil {
+		t.Fatalf("scan broken: %v", err)
+	}
+	if len(fs) == 0 {
+		t.Fatalf("%s/broken: no findings", kind)
+	}
+	byFile := map[string][]finding.Finding{}
+	for _, f := range fs {
+		if f.Status != finding.Fixable || f.Fix == nil {
+			t.Errorf("%s/broken: %s:%d is %s with fix %v, want fixable with a fix", kind, f.File, f.Line, f.Status, f.Fix)
+			continue
+		}
+		byFile[f.File] = append(byFile[f.File], f)
+	}
+	for _, p := range Load(t, kind) {
+		got := Apply(t, p.Broken, byFile[p.Name])
+		if got != p.Fixed {
+			t.Errorf("%s/%s: applying the fixes gives\n%s\nwant\n%s", kind, p.Name, got, p.Fixed)
+		}
+	}
+}
+
+// Apply replaces each finding's line with Fix.New after checking that the
+// line reads Fix.Old. Line endings stay as they were.
+func Apply(t testing.TB, src string, fs []finding.Finding) string {
+	t.Helper()
+	lines := strings.Split(src, "\n")
+	for _, f := range fs {
+		i := f.Line - 1
+		if i < 0 || i >= len(lines) {
+			t.Errorf("%s:%d: line out of range", f.File, f.Line)
+			continue
+		}
+		cur, cr := strings.CutSuffix(lines[i], "\r")
+		if cur != f.Fix.Old {
+			t.Errorf("%s:%d: line reads %q, fix expects %q", f.File, f.Line, cur, f.Fix.Old)
+			continue
+		}
+		lines[i] = f.Fix.New
+		if cr {
+			lines[i] += "\r"
+		}
+	}
+	return strings.Join(lines, "\n")
 }
