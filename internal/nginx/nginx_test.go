@@ -505,3 +505,72 @@ func TestLooksLikeConfig(t *testing.T) {
 		}
 	}
 }
+
+// TestSafeFix checks the second fix on ssl_ecdh_curve findings: it sets the
+// value to auto, which works on every OpenSSL, and nothing else changes.
+func TestSafeFix(t *testing.T) {
+	tests := []struct {
+		name, line, want string
+	}{
+		{"plain", "    ssl_ecdh_curve X25519:prime256v1:secp384r1;", "    ssl_ecdh_curve auto;"},
+		{"wide spacing", "    ssl_ecdh_curve      X25519:prime256v1 ;", "    ssl_ecdh_curve      auto ;"},
+		{"double quotes", `    ssl_ecdh_curve "X25519:prime256v1";`, `    ssl_ecdh_curve "auto";`},
+		{"single quotes", `    ssl_ecdh_curve 'secp384r1';`, `    ssl_ecdh_curve 'auto';`},
+		{"comment after", "\tssl_ecdh_curve X25519:secp384r1;   # fast first", "\tssl_ecdh_curve auto;   # fast first"},
+		{"two directives on one line", "    ssl_session_cache shared:SSL:10m; ssl_ecdh_curve X25519;", "    ssl_session_cache shared:SSL:10m; ssl_ecdh_curve auto;"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, eol := range []string{"\n", "\r\n"} {
+				src := "server {" + eol + "    listen 443 ssl;" + eol + tc.line + eol + "}" + eol
+				fs := scanFiles(t, map[string]string{"a.conf": src})
+				if len(fs) != 1 || fs[0].Status != finding.Fixable {
+					t.Fatalf("got %d findings, want one fixable", len(fs))
+				}
+				f := fs[0]
+				if f.Safe == nil || f.SafeProposed != "auto" {
+					t.Fatalf("safe fix %+v, safe proposed %q", f.Safe, f.SafeProposed)
+				}
+				// Apply reads Fix, so hand it a copy whose Fix is Safe.
+				safe := f
+				safe.Fix = f.Safe
+				got := fixture.Apply(t, src, []finding.Finding{safe})
+				want := "server {" + eol + "    listen 443 ssl;" + eol + tc.want + eol + "}" + eol
+				if got != want {
+					t.Errorf("applying Safe gives %q, want %q", got, want)
+				}
+				if f.Fix == nil || f.Fix.Old != f.Safe.Old || f.Proposed != PQGroup+":"+f.Current {
+					t.Errorf("main fix changed: %+v proposed %q", f.Fix, f.Proposed)
+				}
+			}
+		})
+	}
+}
+
+// TestSafeOnlyOnFixableCurve checks that only fixable ssl_ecdh_curve
+// findings carry a Safe fix, across a mixed repo and the fixture.
+func TestSafeOnlyOnFixableCurve(t *testing.T) {
+	fs := scanFiles(t, map[string]string{
+		"a.conf": "ssl_protocols TLSv1.2;\nssl_ecdh_curve X25519;\n",
+		"b.conf": "ssl_protocols $protocols;\nssl_ecdh_curve $curves;\n",
+		"c.conf": "ssl_protocols TLSv1.1; ssl_ecdh_curve 'prime256v1'; # x\n",
+	})
+	r, err := repo.Open(filepath.Join(fixture.Dir("nginx"), "broken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	more, err := Scan(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs = append(fs, more...)
+	if len(fs) != 7 {
+		t.Fatalf("got %d findings, want 7", len(fs))
+	}
+	for _, f := range fs {
+		wantSafe := f.Rule == finding.RuleNginxECDHCurve && f.Status == finding.Fixable
+		if (f.Safe != nil) != wantSafe || (f.SafeProposed != "") != wantSafe {
+			t.Errorf("%s:%d %s %s: safe %+v, safe proposed %q", f.File, f.Line, f.Rule, f.Status, f.Safe, f.SafeProposed)
+		}
+	}
+}

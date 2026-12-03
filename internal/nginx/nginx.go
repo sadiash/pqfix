@@ -220,6 +220,12 @@ func checkCurve(rel string, lineNo int, line string, st stmt) (finding.Finding, 
 	f.Reason = fmt.Sprintf("ssl_ecdh_curve sets %s, which leaves out %s.", cur, PQGroup)
 	f.Requires = requires
 	f.Fix = &finding.Fix{Old: line, New: line[:st.vs] + f.Proposed + line[st.ve:]}
+	// OpenSSL before 3.5 rejects the name X25519MLKEM768, even with "?", and
+	// nginx then refuses to start. "auto" is nginx's own default: it uses
+	// OpenSSL's default groups, which put X25519MLKEM768 first from 3.5 and
+	// still work before it. Quotes stay, since "auto" in quotes is valid.
+	f.SafeProposed = "auto"
+	f.Safe = &finding.Fix{Old: line, New: line[:st.vs] + f.SafeProposed + line[st.ve:]}
 	return f, true
 }
 
