@@ -123,6 +123,28 @@ frontend https
 `,
 	},
 	{
+		// One bind line needs two fixes: the curve list and the TLS 1.2
+		// cap. --write must merge them into one line.
+		name:     "haproxy-tls12",
+		image:    "haproxy:alpine",
+		confName: "haproxy.cfg",
+		confPath: "/usr/local/etc/haproxy/haproxy.cfg",
+		port:     "8443",
+		broken: `global
+    log stdout format raw local0
+
+defaults
+    mode http
+    timeout connect 5s
+    timeout client 5s
+    timeout server 5s
+
+frontend https
+    bind :8443 ssl crt /certs/combined.pem ssl-max-ver TLSv1.2 curves X25519:P-256
+    http-request return status 200 content-type text/plain string ok
+`,
+	},
+	{
 		name:     "caddy",
 		image:    "caddy:alpine",
 		confName: "Caddyfile",

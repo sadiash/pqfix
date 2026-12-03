@@ -44,12 +44,18 @@ pass         example.com:443  X25519MLKEM768
 
 | File | Setting | Fix |
 | --- | --- | --- |
-| Terraform | `ssl_policy` on an `aws_lb_listener` or `aws_alb_listener` that is not a post-quantum policy | `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, or the FIPS version for FIPS listeners |
+| Terraform | `ssl_policy` on an `aws_lb_listener` or `aws_alb_listener`, a policy default inside an expression, or an `ssl_policy` variable default, that is not a post-quantum policy | The policy's post-quantum twin, with the same protocols and ciphers. A policy without a twin gets `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, or its FIPS version, and a warning naming what old clients lose |
 | nginx | `ssl_ecdh_curve` without `X25519MLKEM768` | Puts `X25519MLKEM768` first |
+| nginx | `ssl_protocols` without `TLSv1.3` | Adds `TLSv1.3` |
 | HAProxy | `curves` on `bind` or `server` lines, or `ssl-default-bind-curves` and `ssl-default-server-curves`, without `X25519MLKEM768` | Puts `X25519MLKEM768` first |
+| HAProxy | `ssl-max-ver`, `no-tlsv13` or `force-tlsv12` options that rule out TLS 1.3 | Allows TLS 1.3 |
 | Caddy | `curves` in a `tls` block without `x25519mlkem768` | Puts `x25519mlkem768` first |
+| Caddy | `protocols` with a maximum below `tls1.3` | Sets the maximum to `tls1.3` |
 | Go | `CurvePreferences` without `tls.X25519MLKEM768` | Puts `tls.X25519MLKEM768` first |
+| Go | `MaxVersion` below `tls.VersionTLS13` | Sets it to `tls.VersionTLS13` |
 | Go | `go.mod` below Go 1.24 in a module that uses TLS | Reports it; you upgrade Go |
+
+Post-quantum key exchange exists only in TLS 1.3. A server limited to TLS 1.2 gets nothing from a post-quantum curve, so pqfix checks the protocol settings too.
 
 Each fix changes one line and keeps the rest of the line as it was.
 
@@ -78,7 +84,7 @@ pqfix verify --file hosts.txt     # one host per line, # starts a comment
 pqfix verify --insecure localhost:8443   # skip certificate checks for test servers
 ```
 
-Two AWS policies use ML-KEM-1024 alone, not X25519MLKEM768: the CNSA 2.0 FIPS policies. pqfix treats them as post-quantum, but `verify` fails against them, because it offers only X25519MLKEM768.
+Two AWS policies use ML-KEM-1024 alone, not X25519MLKEM768: the CNSA 2.0 FIPS policies. pqfix treats them as post-quantum and proposes them as the twins of the RFC 9151 policies. `verify` fails against them, because it offers only X25519MLKEM768.
 
 ## Can it run in GitHub Actions?
 
