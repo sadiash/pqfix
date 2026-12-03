@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
+	"strings"
 
 	"github.com/sadiash/pqfix/internal/apply"
 	"github.com/sadiash/pqfix/internal/finding"
@@ -19,7 +21,17 @@ import (
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
+// A go install build has no ldflags, so init reads the module version.
 var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && strings.HasPrefix(bi.Main.Version, "v") {
+		version = strings.TrimPrefix(bi.Main.Version, "v")
+	}
+}
 
 const usage = `pqfix finds TLS settings that turn off post-quantum key exchange and fixes them.
 

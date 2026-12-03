@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
-# Release config. A pushed tag v* runs .github/workflows/release.yml, which
+# Release config. A pushed tag such as v1.0.0 runs .github/workflows/release.yml, which
 # runs GoReleaser with this file. Dry run: goreleaser release --snapshot --clean
 version: 2
 
@@ -43,14 +43,18 @@ changelog:
       - "^docs:"
       - "^test:"
 
-# Homebrew: needs a repo sadiash/homebrew-tap and a secret
-# HOMEBREW_TAP_GITHUB_TOKEN that can push to it. Neither exists yet.
+# Homebrew: pushes the cask to sadiash/homebrew-tap over SSH. The secret
+# HOMEBREW_TAP_DEPLOY_KEY holds a private key whose public half is a write
+# deploy key on that repo only, so it can change nothing else.
 homebrew_casks:
   - name: pqfix
     repository:
       owner: sadiash
       name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+      branch: main
+      git:
+        url: git@github.com:sadiash/homebrew-tap.git
+        private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
     homepage: https://github.com/sadiash/pqfix
     description: Find and fix TLS settings that turn off post-quantum key exchange
     license: Apache-2.0

@@ -1,9 +1,10 @@
 name: release
 
-# Runs when a version tag such as v0.1.0 is pushed.
+# Runs when a version tag such as v1.0.0 is pushed. The moving major tag
+# v1, which GitHub Action users pin, does not match and starts nothing.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
 
 permissions:
   contents: write
@@ -25,4 +26,4 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
