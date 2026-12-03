@@ -60,7 +60,8 @@ type Source struct {
 }
 
 // Detect asks the nginx and haproxy binaries on PATH which OpenSSL they
-// use. A missing binary gives an unknown Source.
+// use. A missing binary gives an unknown Source. pqfix calls it only for
+// --openssl local, because the scanning machine may not be the server.
 func Detect() (nginx, haproxy Source) {
 	if out, err := exec.Command("nginx", "-V").CombinedOutput(); err == nil {
 		if v, ok := parseNginx(string(out)); ok {
@@ -138,7 +139,7 @@ func Resolve(fs []finding.Finding, nginx, haproxy Source) []finding.Finding {
 
 func safeNote(src Source, server string) string {
 	if !src.Version.Known {
-		return fmt.Sprintf("pqfix does not know which OpenSSL %s uses here, so the fix lets OpenSSL choose its default groups, which include X25519MLKEM768 from OpenSSL 3.5; pass --openssl 3.5 to name the group instead.", server)
+		return fmt.Sprintf("pqfix does not know which OpenSSL your %s server uses, so the fix lets OpenSSL choose its default groups, which include X25519MLKEM768 from OpenSSL 3.5; pass --openssl 3.5 to name the group instead.", server)
 	}
 	return fmt.Sprintf("%s reports OpenSSL %s, which rejects the name X25519MLKEM768, so the fix lets OpenSSL choose its default groups, which include X25519MLKEM768 once OpenSSL is 3.5 or later.", src.From, src.Version)
 }

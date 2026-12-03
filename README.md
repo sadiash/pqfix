@@ -65,7 +65,7 @@ pqfix never guesses. A value from a variable, a template or an environment varia
 
 **Not unless you tell pqfix your OpenSSL is 3.5 or later.** OpenSSL before 3.5 does not know the name X25519MLKEM768. If an nginx or HAProxy curve list names it, OpenSSL rejects the list, and the server refuses to start. Ubuntu 22.04 and 24.04 and Debian 12 ship OpenSSL 3.0.
 
-So pqfix names X25519MLKEM768 only when it knows the OpenSSL version is 3.5 or later. It learns the version from `--openssl 3.5`, or from `nginx -V` and `haproxy -vv` on the machine where it runs. Otherwise it writes the safe fix:
+So pqfix names X25519MLKEM768 only when you tell it the OpenSSL version is 3.5 or later, with `--openssl 3.5`. On the server itself, `--openssl local` reads the version from `nginx -V` and `haproxy -vv`. pqfix never reads the local version unasked, because the machine that runs pqfix, such as a CI runner, is often not the server. Otherwise it writes the safe fix:
 
 - nginx: `ssl_ecdh_curve auto;`
 - HAProxy: removes the `curves` option, or comments out the `ssl-default-*-curves` line.

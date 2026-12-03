@@ -37,6 +37,7 @@ func TestRun(t *testing.T) {
 		{"flag after path", []string{empty, "--json"}, 0, `"findings": []`, ""},
 		{"sarif", []string{"--sarif", empty}, 0, `"version": "2.1.0"`, ""},
 		{"bad openssl", []string{"--openssl", "latest", empty}, 2, "", "--openssl"},
+		{"openssl local", []string{"--openssl", "local", empty}, 0, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -172,5 +173,27 @@ func TestOpenSSLOld(t *testing.T) {
 	code, out, _ := runIn(t, "--openssl", "3.0.15", dir)
 	if code != 1 || !strings.Contains(out, "+ ssl_ecdh_curve auto;") || !strings.Contains(out, "OpenSSL 3.0.15") {
 		t.Errorf("exit %d, out %q", code, out)
+	}
+}
+
+// Without --openssl, pqfix must not read the local nginx: on a CI runner
+// that nginx is not the server the config is for.
+func TestNoDetectWithoutFlag(t *testing.T) {
+	called := false
+	old := detect
+	detect = func() (target.Source, target.Source) {
+		called = true
+		v, _ := target.Parse("3.5")
+		return target.Source{Version: v, From: "nginx -V"}, target.Source{}
+	}
+	defer func() { detect = old }()
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(brokenNginx), 0o644)
+	if _, out, _ := runIn(t, dir); called || !strings.Contains(out, "ssl_ecdh_curve auto;") {
+		t.Errorf("detect called = %v, out %q", called, out)
+	}
+	if _, out, _ := runIn(t, "--openssl", "local", dir); !called || strings.Contains(out, "ssl_ecdh_curve auto;") {
+		t.Errorf("--openssl local: detect called = %v, out %q", called, out)
 	}
 }

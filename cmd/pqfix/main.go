@@ -31,16 +31,16 @@ Usage:
 Flags:
   --write     apply every fixable finding and print a unified diff
   --force     with --write, run even if the git tree has changes
-  --openssl V the OpenSSL version your nginx or HAProxy servers use, such as 3.5
+  --openssl V the OpenSSL version your nginx or HAProxy servers use, such as 3.5,
+              or "local" to ask the nginx and haproxy commands on this machine
   --json      print findings as JSON
   --sarif     print findings as SARIF for GitHub code scanning
   --version   print the version
 
 OpenSSL before 3.5 rejects the name X25519MLKEM768, and nginx and HAProxy
 then refuse to start. pqfix names the group only if it knows the OpenSSL is
-3.5 or later, from --openssl or from the nginx and haproxy commands on this
-machine. Otherwise it lets OpenSSL choose its own default groups, which
-include X25519MLKEM768 from OpenSSL 3.5.
+3.5 or later from --openssl. Otherwise it lets OpenSSL choose its own default
+groups, which include X25519MLKEM768 from OpenSSL 3.5.
 
 Exit codes: 0 no findings, 1 findings, 2 error.
 Run "pqfix verify --help" for verify flags.
@@ -159,7 +159,7 @@ func parse(args []string, stderr io.Writer) (opts options, code int, ok bool) {
 		fmt.Fprintln(stderr, "pqfix: --force only applies with --write")
 		return opts, exitError, false
 	}
-	if opts.openssl != "" {
+	if opts.openssl != "" && opts.openssl != "local" {
 		if _, err := target.Parse(opts.openssl); err != nil {
 			fmt.Fprintln(stderr, "pqfix: --openssl:", err)
 			return opts, exitError, false
@@ -254,13 +254,18 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// opensslSources returns the OpenSSL versions for nginx and HAProxy: the
-// --openssl value for both when given, or what the local binaries report.
+// opensslSources returns the OpenSSL versions for nginx and HAProxy.
+// Without --openssl both are unknown. pqfix does not read the local nginx
+// unless asked: the machine that scans, such as a CI runner, is often not
+// the server the config runs on.
 func opensslSources(flag string) (nginx, haproxy target.Source) {
-	if flag != "" {
-		v, _ := target.Parse(flag) // parse already checked it
-		s := target.Source{Version: v, From: "--openssl"}
-		return s, s
+	switch flag {
+	case "":
+		return target.Source{}, target.Source{}
+	case "local":
+		return detect()
 	}
-	return detect()
+	v, _ := target.Parse(flag) // parse already checked it
+	s := target.Source{Version: v, From: "--openssl"}
+	return s, s
 }
