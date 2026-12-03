@@ -87,6 +87,8 @@ func candidate(rel string) bool {
 
 // place says where a curve list sits and what it controls.
 type place struct {
+	// global is set for ssl-default-*-curves lines.
+	global bool
 	// subject names the list, starting with a capital letter.
 	subject string
 	// effect says what a list without the PQ group blocks.
@@ -95,22 +97,27 @@ type place struct {
 
 var (
 	globalBind = place{
+		true,
 		"The ssl-default-bind-curves list",
 		"bind lines without their own curves cannot offer post-quantum key exchange to clients",
 	}
 	globalServer = place{
+		true,
 		"The ssl-default-server-curves list for backend connections",
 		"HAProxy cannot use post-quantum key exchange when it connects to backend servers over TLS",
 	}
 	bindLine = place{
+		false,
 		"The curves list on this bind line",
 		"clients cannot use post-quantum key exchange with this frontend",
 	}
 	serverLine = place{
+		false,
 		"The curves list for this backend server",
 		"HAProxy cannot use post-quantum key exchange when it connects to this server",
 	}
 	defaultServerLine = place{
+		false,
 		"The default-server curves list for backend connections",
 		"HAProxy cannot use post-quantum key exchange when it connects to these servers",
 	}
@@ -298,8 +305,41 @@ func curvesFinding(rel string, l line, i int, p place) (finding.Finding, bool) {
 			Old: l.text,
 			New: l.text[:v.start] + PQGroup + ":" + l.text[v.start:],
 		}
+		f.Safe, f.SafeProposed = safeFix(l, p)
 	}
 	return f, true
+}
+
+// safeFix drops a curve list so OpenSSL's default groups apply. With no
+// curves setting HAProxy never calls SSL_CTX_set1_curves_list, and OpenSSL
+// 3.5 or later puts X25519MLKEM768 first while older versions keep working.
+// (An AWS-LC build in FIPS mode is the exception: it sets P-256:P-384:P-521.)
+//
+// A global line is commented out, so the line count stays the same. On a
+// bind, server or default-server line the curves option and its value are
+// removed with the one space or tab before them. A bind line also loses its
+// ecdhe option, because HAProxy would obey ecdhe once curves is gone.
+//
+// A line without its own curves inherits ssl-default-*-curves, and a server
+// line inherits default-server. If those lists are old too, they carry their
+// own findings.
+func safeFix(l line, p place) (*finding.Fix, string) {
+	if p.global {
+		at := l.toks[0].start
+		return &finding.Fix{Old: l.text, New: l.text[:at] + "# " + l.text[at:]}, "(commented out)"
+	}
+	drop := map[string]bool{"curves": true}
+	if p == bindLine {
+		drop["ecdhe"] = true
+	}
+	text := l.text
+	// Walk right to left so earlier offsets stay valid.
+	for j := len(l.toks) - 2; j >= 1; j-- {
+		if drop[l.toks[j].raw(l.text)] {
+			text = text[:l.toks[j].start-1] + text[l.toks[j+1].end:]
+		}
+	}
+	return &finding.Fix{Old: l.text, New: text}, "(removed)"
 }
 
 // ecdheFinding reports a bind line's ecdhe option. ecdhe names one curve, so
