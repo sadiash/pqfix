@@ -1,5 +1,5 @@
 // Package haproxy finds curve lists in HAProxy configs that leave out the post-quantum
-// group.
+// group, and TLS version options that rule out TLS 1.3 (see version.go).
 //
 // HAProxy sets TLS groups in five places:
 //
@@ -21,7 +21,8 @@
 // Which files pqfix reads: *.cfg, haproxy*.conf, any file under a directory named
 // haproxy, and the same names with a .j2, .tmpl or .template suffix. Many tools use
 // .cfg, so a file counts as HAProxy config only if a line starts with bind,
-// ssl-default-bind-curves, ssl-default-server-curves, frontend, backend or listen.
+// ssl-default-bind-curves, ssl-default-server-curves, ssl-default-bind-options,
+// ssl-default-server-options, frontend, backend or listen.
 package haproxy
 
 import (
@@ -126,19 +127,30 @@ func scanFile(rel, src string) []finding.Finding {
 	var lines []line
 	isHAProxy := false
 	globalBindCurves := false
+	// globalBindMinMax and globalServerMinMax say ssl-default-*-options set a
+	// minimum or maximum version, so HAProxy ignores no-tlsv13 on the lines
+	// that inherit them.
+	globalBindMinMax, globalServerMinMax := false, false
 	for i, text := range strings.Split(src, "\n") {
 		text = strings.TrimSuffix(text, "\r")
 		toks := tokenize(text)
 		if len(toks) == 0 {
 			continue
 		}
-		lines = append(lines, line{no: i + 1, text: text, toks: toks})
+		l := line{no: i + 1, text: text, toks: toks}
+		lines = append(lines, l)
 		switch toks[0].raw(text) {
 		case "bind", "ssl-default-server-curves":
 			isHAProxy = true
 		case "ssl-default-bind-curves":
 			isHAProxy = true
 			globalBindCurves = true
+		case "ssl-default-bind-options":
+			isHAProxy = true
+			globalBindMinMax = globalBindMinMax || setsMinMax(l)
+		case "ssl-default-server-options":
+			isHAProxy = true
+			globalServerMinMax = globalServerMinMax || setsMinMax(l)
 		case "frontend", "backend", "listen":
 			if len(toks) >= 2 && toks[1].raw(text) != "=" {
 				isHAProxy = true
@@ -164,7 +176,20 @@ func scanFile(rel, src string) []finding.Finding {
 			if f, ok := curvesFinding(rel, l, 1, p); ok {
 				out = append(out, f)
 			}
+		case "ssl-default-bind-options":
+			if f, ok := versionFinding(rel, l, globalBindVersion, false, true); ok {
+				out = append(out, f)
+			}
+		case "ssl-default-server-options":
+			if f, ok := versionFinding(rel, l, globalServerVersion, false, true); ok {
+				out = append(out, f)
+			}
+		}
+		switch kw {
 		case "bind":
+			if f, ok := versionFinding(rel, l, bindVersion, globalBindMinMax, false); ok {
+				out = append(out, f)
+			}
 			if i := optionValue(l, "curves"); i > 0 {
 				if f, ok := curvesFinding(rel, l, i, bindLine); ok {
 					out = append(out, f)
@@ -175,9 +200,12 @@ func scanFile(rel, src string) []finding.Finding {
 				}
 			}
 		case "server", "default-server":
-			p := serverLine
+			p, vs := serverLine, serverVersion
 			if kw == "default-server" {
-				p = defaultServerLine
+				p, vs = defaultServerLine, defaultServerVersion
+			}
+			if f, ok := versionFinding(rel, l, vs, globalServerMinMax, false); ok {
+				out = append(out, f)
 			}
 			if i := optionValue(l, "curves"); i > 0 {
 				if f, ok := curvesFinding(rel, l, i, p); ok {

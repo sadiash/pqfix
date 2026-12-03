@@ -217,3 +217,78 @@ func checkFinding(t *testing.T, f finding.Finding, w want, src string) {
 		t.Errorf("%s:%d: fix new %q, want %q", f.File, f.Line, f.Fix.New, w.new)
 	}
 }
+
+func TestProtocols(t *testing.T) {
+	site := func(body string) string { return "a.com {\n\ttls {\n" + body + "\t}\n}\n" }
+	tests := []struct {
+		name     string
+		src      string
+		line     int // 0 means no finding
+		status   finding.Status
+		current  string
+		proposed string
+		new      string
+	}{
+		{"max tls1.2", site("\t\tprotocols tls1.2 tls1.2\n"), 3, finding.Fixable,
+			"tls1.2 tls1.2", "tls1.2 tls1.3", "\t\tprotocols tls1.2 tls1.3"},
+		{"max below 1.2 with comment", site("\t\tprotocols tls1.0  tls1.1   # legacy\n"), 3, finding.Fixable,
+			"tls1.0  tls1.1", "tls1.0  tls1.3", "\t\tprotocols tls1.0  tls1.3   # legacy"},
+		{"upper case", site("\t\tprotocols TLS1.2 TLS1.2\n"), 3, finding.Fixable,
+			"TLS1.2 TLS1.2", "TLS1.2 tls1.3", "\t\tprotocols TLS1.2 tls1.3"},
+		{"CRLF", "a.com {\r\n  tls {\r\n    protocols tls1.2 tls1.2\r\n  }\r\n}\r\n", 3, finding.Fixable,
+			"tls1.2 tls1.2", "tls1.2 tls1.3", "    protocols tls1.2 tls1.3"},
+		{"min only", site("\t\tprotocols tls1.2\n"), 0, "", "", "", ""},
+		{"already tls1.3", site("\t\tprotocols tls1.2 tls1.3\n"), 0, "", "", "", ""},
+		{"min tls1.3", site("\t\tprotocols tls1.3\n"), 0, "", "", "", ""},
+		{"env placeholder max", site("\t\tprotocols tls1.2 {$TLS_MAX}\n"), 3, finding.Unresolved,
+			"tls1.2 {$TLS_MAX}", "", ""},
+		{"placeholder alone", site("\t\tprotocols {env.TLS_PROTOCOLS}\n"), 3, finding.Unresolved,
+			"{env.TLS_PROTOCOLS}", "", ""},
+		{"placeholder min, written max", site("\t\tprotocols {$TLS_MIN} tls1.3\n"), 0, "", "", "", ""},
+		{"commented out", site("\t\t# protocols tls1.2 tls1.2\n"), 0, "", "", "", ""},
+		{"outside a tls block", "a.com {\n  protocols tls1.2 tls1.2\n  reverse_proxy app {\n    transport http {\n      tls_protocols tls1.2\n    }\n  }\n}\n",
+			0, "", "", "", ""},
+		{"snippet", "(t) {\n  tls {\n    protocols tls1.2 tls1.2\n  }\n}\n", 3, finding.Fixable,
+			"tls1.2 tls1.2", "tls1.2 tls1.3", "    protocols tls1.2 tls1.3"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []finding.Finding
+			for _, f := range scan(t, map[string]string{"Caddyfile": tc.src}) {
+				if f.Rule == finding.RuleCaddyProtocols {
+					got = append(got, f)
+				}
+			}
+			if tc.line == 0 {
+				if len(got) != 0 {
+					t.Fatalf("got %+v, want no finding", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d findings, want 1", len(got))
+			}
+			f := got[0]
+			if f.Line != tc.line || f.Status != tc.status || f.Current != tc.current || f.Proposed != tc.proposed {
+				t.Errorf("got line %d %s current %q proposed %q, want line %d %s current %q proposed %q",
+					f.Line, f.Status, f.Current, f.Proposed, tc.line, tc.status, tc.current, tc.proposed)
+			}
+			if !strings.Contains(f.Reason, "TLS 1.3") || !strings.HasSuffix(f.Reason, ".") {
+				t.Errorf("reason %q", f.Reason)
+			}
+			if tc.new == "" {
+				if f.Fix != nil {
+					t.Errorf("unexpected fix %+v", f.Fix)
+				}
+				return
+			}
+			old := strings.TrimSuffix(strings.Split(tc.src, "\n")[tc.line-1], "\r")
+			if f.Fix == nil || f.Fix.Old != old || f.Fix.New != tc.new {
+				t.Errorf("fix %+v, want old %q new %q", f.Fix, old, tc.new)
+			}
+			if f.Requires != "Caddy 2.10 or later" {
+				t.Errorf("requires %q", f.Requires)
+			}
+		})
+	}
+}

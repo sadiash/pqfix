@@ -1,9 +1,14 @@
-// Package caddy finds curves lines in Caddyfiles that leave out the post-quantum group.
+// Package caddy finds curves lines in Caddyfiles that leave out the post-quantum group,
+// and protocols lines that rule out TLS 1.3, which post-quantum key exchange needs.
 //
-// The rule reads the curves subdirective of a tls block. Caddy names curves in
+// The rules read the curves and protocols subdirectives of a tls block. Caddy names curves in
 // lower case and separates them with spaces. The names come from SupportedCurves
 // in caddy/modules/caddytls/values.go: x25519mlkem768, x25519, secp256r1,
 // secp384r1 and secp521r1.
+//
+// protocols takes <min> [<max>]. The default max is tls1.3, so only a max below
+// tls1.3 blocks it. Caddy accepts tls1.2 and tls1.3 (SupportedProtocols in
+// values.go); pqfix also treats tls1.0 and tls1.1 as below tls1.3.
 //
 // Which files pqfix reads: Caddyfile, Caddyfile.*, *.Caddyfile, *.caddyfile, and
 // *.caddy files under a directory named caddy. Caddy JSON configs are out of scope.
@@ -87,6 +92,11 @@ func scanFile(rel, src string) []finding.Finding {
 				out = append(out, f)
 			}
 		}
+		if first == "protocols" && len(toks) > 1 && len(stack) > 0 && stack[len(stack)-1] == "tls" {
+			if f, ok := protocolsFinding(rel, i+1, text, toks[1:]); ok {
+				out = append(out, f)
+			}
+		}
 		for j, t := range toks {
 			switch t.raw(text) {
 			case "{":
@@ -136,6 +146,50 @@ func curvesFinding(rel string, no int, text string, args []token) (finding.Findi
 	f.Fix = &finding.Fix{
 		Old: text,
 		New: text[:start] + PQGroup + " " + text[start:],
+	}
+	return f, true
+}
+
+// belowTLS13 lists the protocol names below tls1.3.
+var belowTLS13 = map[string]bool{"tls1.0": true, "tls1.1": true, "tls1.2": true}
+
+// protocolsFinding checks "protocols <min> [<max>]". A placeholder could expand
+// to a max below tls1.3, so any placeholder makes the finding unresolved unless
+// the max is written out.
+func protocolsFinding(rel string, no int, text string, args []token) (finding.Finding, bool) {
+	cur := text[args[0].start:args[len(args)-1].end]
+	f := finding.Finding{
+		File:    rel,
+		Line:    no,
+		Rule:    finding.RuleCaddyProtocols,
+		Current: cur,
+	}
+	unresolved := func() (finding.Finding, bool) {
+		f.Status = finding.Unresolved
+		f.Reason = "This tls block's protocols come from a placeholder or template, so pqfix cannot tell whether they allow TLS 1.3."
+		return f, true
+	}
+	if len(args) == 1 {
+		if placeholder(cur) {
+			return unresolved()
+		}
+		return finding.Finding{}, false // max defaults to tls1.3
+	}
+	max := args[1]
+	val := strings.Trim(max.raw(text), "\"`")
+	if placeholder(val) {
+		return unresolved()
+	}
+	if !belowTLS13[strings.ToLower(val)] {
+		return finding.Finding{}, false
+	}
+	f.Status = finding.Fixable
+	f.Proposed = text[args[0].start:max.start] + "tls1.3" + text[max.end:args[len(args)-1].end]
+	f.Reason = "This tls block's protocols stop below TLS 1.3, which post-quantum key exchange needs."
+	f.Requires = requires
+	f.Fix = &finding.Fix{
+		Old: text,
+		New: text[:max.start] + "tls1.3" + text[max.end:],
 	}
 	return f, true
 }
