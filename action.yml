@@ -30,10 +30,13 @@ outputs:
 runs:
   using: composite
   steps:
+    # No module cache: setup-go hashes go.sum only inside the user's workspace,
+    # and the action's go.sum is outside it, so the cache restore always failed
+    # with a warning. The build downloads its few modules instead.
     - uses: actions/setup-go@v7
       with:
         go-version-file: ${{ github.action_path }}/go.mod
-        cache-dependency-path: ${{ github.action_path }}/go.sum
+        cache: false
 
     - name: Build pqfix
       shell: bash
