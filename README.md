@@ -106,6 +106,8 @@ Two AWS policies use ML-KEM-1024 alone, not X25519MLKEM768: the CNSA 2.0 FIPS po
 
 ## Can it run in GitHub Actions?
 
+Yes. pqfix is listed in the [GitHub Marketplace](https://github.com/marketplace/actions/pqfix).
+
 ```yaml
 permissions:
   security-events: write
