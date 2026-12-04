@@ -110,7 +110,9 @@ Yes. pqfix is listed in the [GitHub Marketplace](https://github.com/marketplace/
 
 ```yaml
 permissions:
+  contents: read
   security-events: write
+  actions: read  # needed in private repos
 steps:
   - uses: actions/checkout@v7
   - uses: sadiash/pqfix@v1
@@ -119,6 +121,10 @@ steps:
 ```
 
 The action builds pqfix, scans the repository and uploads the findings to code scanning.
+
+A job that lists any permission loses all the others. Without `contents: read`, checkout fails in a private repo.
+
+Code scanning in a private repo needs GitHub Advanced Security. Without it the upload fails. Set `upload-sarif: "false"` and use `fail-on-findings` or the `findings` output instead.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
